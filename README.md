@@ -1,0 +1,129 @@
+# oh
+
+Answer small everyday prompts locally, in milliseconds, without a chatbot.
+
+```
+❯ oh bro what's 5 + 5 X 2
+5 + 5 × 2 = 15
+❯ oh picture costs 30% more than 5000$
+5000 × 1.3 = 6500
+❯ oh 30$/h how much per month on average
+30 × 40 × 52 ÷ 12 = 5200
+❯ oh hypotenuse of a right triangle with legs 5 and 12
+√(5^2 + 12^2) = 13
+```
+
+You always see the expression, so a wrong reading is easy to spot. The result is copied to the clipboard.
+
+## How it works
+
+1. **Route**: [Jev](https://api.typesafe.ai) (TypeSafe's decision API) picks which local service fits the prompt, or none.
+2. **Read**: the service turns messy text into a strict format. Exact rules first; otherwise a tiny model (SmolLM2-360M, on your machine) writes it, and a grammar ([llguidance](https://github.com/guidance-ai/llguidance)) makes sure it can only produce valid output.
+3. **Compute**: Rust does the actual work exactly. The model never does arithmetic.
+
+Everything after routing runs locally: pure Rust ([candle](https://github.com/huggingface/candle)), one binary, Metal on Apple Silicon.
+
+## Install
+
+```sh
+cargo install --git https://github.com/Bohdan-Meshcheriakov/oh oh --features metal
+cargo install --git https://github.com/Bohdan-Meshcheriakov/oh oh
+oh login
+oh doctor
+```
+
+The first line is for Apple Silicon, the second for anything else. `oh login` stores your Jev API key in the OS keychain; `oh doctor` checks the setup. The first answer that needs the model downloads it (~700MB) to `~/.cache/oh/models/`.
+
+## Use
+
+```sh
+oh what's 12 x 3
+oh -p "12 x 3"
+echo "7 times 6" | oh
+oh -v "add 15 and 27 then double it"
+oh -s math "half of 30"
+oh -r "2^10"
+oh services
+oh logs
+```
+
+`-v` shows routing and timing, `-s` skips routing, `-r` prints only the result (for scripts). Exit codes: `0` answered, `3` not something oh answers, `1` error.
+
+## Math
+
+Exact decimal arithmetic (`0.1 + 0.2 = 0.3`, 28 digits): `+ - * / ^ ( )`, `!`, `pi`, `sqrt cbrt abs round(x, digits) floor ceil min max mod sin cos tan asin acos atan log ln exp`, angles in degrees. Understands number words, `x`/`×`, decimal commas, percentages (`30% more than 5000`, `salary 4200 minus tax 18%`), rates (`100 euro at rate 1.08`), pay over time (`25/h per month`, assuming 40h weeks and 52/12 weeks a month), splitting (`120 and 45 split between 3`), geometry.
+
+## Claude Code
+
+Answer matching prompts before they reach Claude. In `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "oh hook", "timeout": 8 }] }
+    ]
+  }
+}
+```
+
+Matched prompt: the answer is shown and nothing goes to Claude. Anything else, or any error: the prompt goes to Claude as usual. Prompts over 200 characters, slash commands and prompts starting with `!!` are never intercepted.
+
+## Wrong answer? `oh no`
+
+```
+❯ oh no
+✓ Marked as wrong: "picture costs 30% more than 5000" → 5000 × 0.75 = 3750
+❯ oh no 5000 x 1.3
+```
+
+Marks the last answer as wrong, optionally with the right expression, number or a note. Every call and correction is kept in `~/.local/share/oh/history.jsonl` on your machine (`OH_NO_HISTORY=1` turns it off).
+
+## Privacy and `oh share`
+
+oh sends your prompt to Jev for routing and nothing anywhere else. Your history never leaves your machine unless you run `oh share`:
+
+- it shows exactly what would be sent: the prompts you marked with `oh no`, what oh answered and your corrections, with emails, links, phone numbers and key-like strings removed
+- it says where it goes and what for: training better oh models
+- nothing is sent until you type `yes`
+- each example is sent at most once
+- `oh share --dry-run` only shows; `--all` also offers answers you didn't mark
+
+## Config
+
+| var | default | |
+|---|---|---|
+| `JEV_API_KEY` | | prefer `oh login` (keychain) |
+| `JEV_BASE_URL` | `https://api.typesafe.ai/v1` | |
+| `JEV_MODEL` | `jev-latest` | |
+| `JEV_TIMEOUT_S` | `20` | interactive; the hook always uses 3s |
+| `OH_MIN_PROB` | `0.8` | how sure Jev must be to answer |
+| `OH_ADDR` | `127.0.0.1:7410` | local service daemon |
+| `OH_MAX_LOADED` | `3` | models kept in memory |
+| `OH_IDLE_MIN` | `15` | daemon exits after idle minutes (`0` = never) |
+| `OH_SERVICES` | | custom `services.toml` |
+| `OH_SHARE_URL` | | where `oh share` sends |
+| `OH_NO_COPY`, `OH_NO_ANIM`, `OH_NO_KEYRING`, `OH_NO_HISTORY` | | turn off clipboard, download animation, keychain, history |
+
+Settings can also live in `~/.config/oh/.env` (see `.env.example`). Key lookup order: `JEV_API_KEY`, keychain, env file. On macOS the key goes through `/usr/bin/security`, so upgrades never trigger Keychain prompts.
+
+Logs: `~/.cache/oh/oh.log` (`oh logs`), daemon output `~/.cache/oh/serve.log`.
+
+## Services
+
+A service is a `[[service]]` block in `services.toml`: a Hugging Face model, a system prompt, a few examples, an output constraint (regex, Lark grammar or JSON schema) and an optional Rust handler (`engine/src/handlers/`). Copy the file to `~/.config/oh/services.toml` to add your own. Llama-architecture models with a ChatML template (SmolLM2, Llama) for now.
+
+`oh eval` checks routing on `router/eval/cases.tsv` (`prompt<TAB>service|none`): accuracy, confusions, consistency and a suggested `OH_MIN_PROB`.
+
+## Develop
+
+```sh
+just test
+just install
+```
+
+`oh serve` runs the daemon in the foreground: `curl -s localhost:7410/s/math -H 'content-type: application/json' -d '{"text":"half of 30"}'`.
+
+## License
+
+Apache-2.0
