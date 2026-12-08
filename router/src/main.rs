@@ -1,0 +1,450 @@
+mod anim;
+mod daemon;
+mod eval;
+mod history;
+mod jev;
+mod log;
+mod secrets;
+mod share;
+mod ui;
+
+use anyhow::{Result, bail};
+use oh_engine::config::Config;
+use clap::{Args, CommandFactory, Parser, Subcommand};
+use jev::{Jev, NONE};
+use std::io::{IsTerminal, Read};
+use std::process::ExitCode;
+use std::time::Duration;
+
+const NO_MATCH: u8 = 3;
+const HOOK_MAX_CHARS: usize = 200;
+
+#[derive(Parser)]
+#[command(
+    name = "oh",
+    version,
+    about = "Route a prompt to a tiny local service, or say it's not for us",
+    args_conflicts_with_subcommands = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+    #[command(flatten)]
+    ask: AskArgs,
+}
+
+#[derive(Args)]
+struct AskArgs {
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    text: Vec<String>,
+    #[arg(short = 'p', long = "print", help = "Prompt text (same as positional text)")]
+    prompt: Option<String>,
+    #[arg(short, long, help = "Skip Jev and call this service directly")]
+    service: Option<String>,
+    #[arg(long, env = "OH_MIN_PROB", default_value_t = 0.8)]
+    min_prob: f64,
+    #[arg(short, long)]
+    verbose: bool,
+    #[arg(short, long, help = "Print only the result (for scripts)")]
+    result_only: bool,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    #[command(about = "Route text via Jev and answer with a local service")]
+    Ask(AskArgs),
+    #[command(about = "Claude Code UserPromptSubmit hook: answer locally or pass through")]
+    Hook {
+        #[arg(long, env = "OH_MIN_PROB", default_value_t = 0.8)]
+        min_prob: f64,
+    },
+    #[command(about = "Run the local service daemon (auto-started by ask/hook)")]
+    Serve,
+    #[command(about = "List services")]
+    Services,
+    #[command(about = "Store the Jev API key in the OS keychain")]
+    Login {
+        #[arg(long, help = "Read the key from stdin instead of a hidden prompt")]
+        stdin: bool,
+        #[arg(long, help = "Store without a test call to Jev")]
+        no_verify: bool,
+    },
+    #[command(about = "Remove the Jev API key from the OS keychain")]
+    Logout,
+    #[command(about = "Mark the last answer as wrong, optionally with the right one: oh no 5000*1.3")]
+    No { correct: Vec<String> },
+    #[command(about = "Send your `oh no` examples to the oh maintainers to train better models (asks first)")]
+    Share {
+        #[arg(long, help = "Also send answers you did not mark as wrong")]
+        all: bool,
+        #[arg(long, help = "Only show what would be sent")]
+        dry_run: bool,
+    },
+    #[command(about = "Check setup: key, services, models, background process")]
+    Doctor,
+    #[command(about = "Show recent calls from the local log")]
+    Logs {
+        #[arg(short, default_value_t = 20)]
+        n: usize,
+    },
+    #[command(about = "Measure Jev routing accuracy on labeled cases")]
+    Eval {
+        #[arg(long)]
+        cases: Option<String>,
+        #[arg(long, default_value_t = 3)]
+        runs: usize,
+        #[arg(long, default_value_t = 4)]
+        concurrency: usize,
+    },
+}
+
+fn main() -> ExitCode {
+    secrets::init();
+    match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(rt) => rt.block_on(run()),
+        Err(e) => {
+            ui::fail(&format!("Could not start: {e}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> ExitCode {
+    let cli = Cli::parse();
+    let res = match cli.cmd {
+        None => ask(cli.ask).await,
+        Some(cmd) => dispatch(cmd).await,
+    };
+    match res {
+        Ok(c) => c,
+        Err(e) if e.downcast_ref::<ui::Friendly>().is_some() => {
+            ui::fail(&e.to_string());
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            ui::fail(&format!("{e:#}"));
+            ui::note("  details: oh logs · setup check: oh doctor");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn dispatch(cmd: Cmd) -> Result<ExitCode> {
+    match cmd {
+        Cmd::Ask(a) => ask(a).await,
+        Cmd::Hook { min_prob } => hook(min_prob).await.or(Ok(ExitCode::SUCCESS)),
+        Cmd::Serve => serve().await,
+        Cmd::Services => services(),
+        Cmd::Doctor => doctor().await,
+        Cmd::No { correct } => no(&correct.join(" ")),
+        Cmd::Share { all, dry_run } => share::run(all, dry_run).await,
+        Cmd::Login { stdin, no_verify } => login(stdin, no_verify).await,
+        Cmd::Logout => logout(),
+        Cmd::Logs { n } => log::show(n).map(|_| ExitCode::SUCCESS),
+        Cmd::Eval { cases, runs, concurrency } => eval_cmd(cases, runs, concurrency).await,
+    }
+}
+
+enum Outcome {
+    Answer(oh_engine::SolveResponse),
+    Planned(String),
+    NoMatch,
+}
+
+async fn route_and_solve(
+    config: &Config,
+    text: &str,
+    service: Option<String>,
+    min_prob: f64,
+    opts: &Opts,
+    trace: &mut log::Trace,
+) -> Result<Outcome> {
+    let (name, prob) = match service {
+        Some(s) => (s, 1.0),
+        None => {
+            let start = std::time::Instant::now();
+            let r = Jev::from_env(opts.jev_timeout)?.route_retry(config, text, opts.jev_attempts, &|_| {}).await;
+            trace.jev_ms = Some(start.elapsed().as_millis() as u64);
+            let r = r?;
+            (r.choice, r.prob)
+        }
+    };
+    trace.choice = Some(name.clone());
+    trace.prob = Some(prob);
+    if name == NONE || prob < min_prob {
+        return Ok(Outcome::NoMatch);
+    }
+    let Some(svc) = config.get(&name) else {
+        bail!("jev picked unknown service {name}");
+    };
+    if svc.planned {
+        return Ok(Outcome::Planned(name));
+    }
+    let client = reqwest::Client::new();
+    let r = daemon::solve(&client, &name, text, opts.solve_timeout).await?;
+    trace.service_ms = Some(r.ms as u64);
+    trace.via = Some(r.via.clone());
+    trace.output = Some(r.output.clone());
+    trace.result = Some(r.result.clone());
+    Ok(Outcome::Answer(r))
+}
+
+fn outcome_label(o: &Result<Outcome>) -> &'static str {
+    match o {
+        Ok(Outcome::Answer(_)) => "answer",
+        Ok(Outcome::Planned(_)) => "planned",
+        Ok(Outcome::NoMatch) => "nomatch",
+        Err(_) => "error",
+    }
+}
+
+struct Opts {
+    jev_timeout: Duration,
+    jev_attempts: usize,
+    solve_timeout: Duration,
+}
+
+async fn traced(
+    cmd: &str,
+    config: &Config,
+    text: &str,
+    service: Option<String>,
+    min_prob: f64,
+    opts: &Opts,
+) -> (Result<Outcome>, log::Trace) {
+    let mut t = log::Trace::new(cmd, text);
+    let o = route_and_solve(config, text, service, min_prob, opts, &mut t).await;
+    t.outcome = outcome_label(&o).to_string();
+    if let Err(e) = &o {
+        t.error = Some(format!("{e:#}"));
+    }
+    log::write(&t);
+    history::record(&t);
+    (o, t)
+}
+
+fn jev_timeout() -> Duration {
+    let s = std::env::var("JEV_TIMEOUT_S").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(20.0);
+    Duration::from_secs_f64(s.max(0.5))
+}
+
+async fn ask(a: AskArgs) -> Result<ExitCode> {
+    let AskArgs { text, prompt, service, min_prob, verbose, result_only } = a;
+    let mut text = match prompt {
+        Some(p) => [p].into_iter().chain(text).collect::<Vec<_>>().join(" "),
+        None => text.join(" "),
+    };
+    if text.trim().is_empty() && !std::io::stdin().is_terminal() {
+        std::io::stdin().read_to_string(&mut text)?;
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        Cli::command().print_help()?;
+        return Ok(ExitCode::from(2));
+    }
+    let config = Config::load()?;
+    let opts = Opts {
+        jev_timeout: jev_timeout(),
+        jev_attempts: 3,
+        solve_timeout: Duration::from_secs(600),
+    };
+    let a = anim::Anim::start();
+    let (o, t) = traced("ask", &config, text, service, min_prob, &opts).await;
+    a.finish().await;
+    if verbose {
+        let route = match (&t.choice, t.prob, t.jev_ms) {
+            (Some(c), Some(p), Some(ms)) => format!("routed to {c} (sure {:.0}%, {ms}ms)", p * 100.0),
+            (Some(c), _, None) => format!("sent to {c} directly"),
+            _ => "not routed".into(),
+        };
+        let svc = match (&t.via, t.service_ms) {
+            (Some(v), Some(ms)) => format!(" · answered by {} in {ms}ms", if v == "rule" { "rules" } else { "model" }),
+            _ => String::new(),
+        };
+        ui::note(&format!("{route}{svc}"));
+    }
+    match o? {
+        Outcome::Answer(r) => {
+            println!("{}", if result_only { &r.result } else { &r.display });
+            ui::copy(&r.result);
+            Ok(ExitCode::SUCCESS)
+        }
+        Outcome::Planned(name) => {
+            ui::fail(&format!("That's a job for {name}, which isn't built yet. Coming soon."));
+            Ok(ExitCode::from(NO_MATCH))
+        }
+        Outcome::NoMatch => {
+            ui::fail("Not something oh can answer. Ask your assistant instead.");
+            Ok(ExitCode::from(NO_MATCH))
+        }
+    }
+}
+
+async fn hook(min_prob: f64) -> Result<ExitCode> {
+    let mut raw = String::new();
+    std::io::stdin().read_to_string(&mut raw)?;
+    let v: serde_json::Value = serde_json::from_str(&raw)?;
+    let prompt = v.get("prompt").and_then(|p| p.as_str()).unwrap_or("").trim();
+    if prompt.is_empty() || prompt.starts_with("!!") || prompt.starts_with('/') || prompt.chars().count() > HOOK_MAX_CHARS {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let config = Config::load()?;
+    let opts = Opts {
+        jev_timeout: Duration::from_secs(3),
+        jev_attempts: 1,
+        solve_timeout: Duration::from_secs(4),
+    };
+    let out = traced("hook", &config, prompt, None, min_prob, &opts).await.0?;
+    if let Outcome::Answer(r) = out {
+        let reason = format!("oh · {} ({}, {}ms): {}", r.service, r.via, r.ms, r.display);
+        println!("{}", serde_json::json!({ "decision": "block", "reason": reason }));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn serve() -> Result<ExitCode> {
+    oh_engine::serve(&daemon::addr(), Config::load()?).await?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn services() -> Result<ExitCode> {
+    let config = Config::load()?;
+    let rows: Vec<Vec<String>> = config
+        .services
+        .iter()
+        .map(|s| {
+            let status = if s.planned { "coming soon" } else { "ready" };
+            vec![s.name.clone(), status.to_string(), s.summary.clone().unwrap_or_else(|| s.description.clone())]
+        })
+        .collect();
+    ui::table(&["SERVICE", "STATUS", "WHAT IT ANSWERS"], &rows);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn mb(bytes: u64) -> String {
+    format!("{:.0} MB", bytes as f64 / 1_048_576.0)
+}
+
+async fn doctor() -> Result<ExitCode> {
+    let mut rows: Vec<(bool, String, String)> = Vec::new();
+    match secrets::jev_key() {
+        Some(_) => rows.push((true, "Jev key".into(), match secrets::source() {
+            "keychain" => format!("saved in {}", secrets::place()),
+            "env file" => "from your .env file".into(),
+            _ => "from the JEV_API_KEY environment variable".into(),
+        })),
+        None => rows.push((false, "Jev key".into(), "missing, run `oh login`".into())),
+    }
+    let config = Config::load();
+    match &config {
+        Ok(c) => {
+            let ready = c.services.iter().filter(|s| !s.planned).count();
+            let from = Config::path().map(|p| p.display().to_string()).unwrap_or_else(|| "built-in".into());
+            rows.push((true, "Services".into(), format!("{ready} ready, {} coming soon ({from})", c.services.len() - ready)));
+            for s in c.services.iter().filter(|s| !s.planned) {
+                let Some(m) = &s.model else { continue };
+                let v = match oh_engine::model::cached_bytes(m) {
+                    Some(b) => format!("{m}, downloaded ({})", mb(b)),
+                    None => format!("{m}, downloads on first use"),
+                };
+                rows.push((true, format!("Model: {}", s.name), v));
+            }
+        }
+        Err(e) => rows.push((false, "Services".into(), format!("config error: {e:#}"))),
+    }
+    let client = reqwest::Client::new();
+    let daemon = match daemon::health(&client).await {
+        Some(h) => match h.get("status").and_then(|s| s.as_str()) {
+            Some(st) => format!("running on {}, {st}", daemon::addr()),
+            None => format!("running on {}", daemon::addr()),
+        },
+        None => "not running (starts automatically when needed)".into(),
+    };
+    rows.push((true, "Background".into(), daemon));
+    if let Some(p) = oh_engine::config::env_file() {
+        rows.push((true, "Settings".into(), p.display().to_string()));
+    }
+    rows.push((true, "Logs".into(), format!("{} · {}", log::path().display(), daemon::log_path().display())));
+    let w = rows.iter().map(|r| r.1.chars().count()).max().unwrap_or(0);
+    for (good, k, v) in &rows {
+        let line = format!("{k:<w$}  {v}");
+        if *good { ui::ok(&line) } else { ui::fail(&line) }
+    }
+    Ok(if rows.iter().all(|r| r.0) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+async fn eval_cmd(cases: Option<String>, runs: usize, concurrency: usize) -> Result<ExitCode> {
+    let config = Config::load()?;
+    let jev = Jev::from_env(Duration::from_secs(15))?;
+    eval::run(&config, &jev, cases.as_deref(), runs.max(1), concurrency.max(1)).await?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn login(from_stdin: bool, no_verify: bool) -> Result<ExitCode> {
+    let key = if from_stdin {
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s)?;
+        s
+    } else {
+        rpassword::prompt_password("Paste your Jev API key: ")?
+    };
+    let key = key.trim();
+    if key.is_empty() {
+        bail!("No key entered, nothing saved.");
+    }
+    if !no_verify {
+        let config = Config::load()?;
+        Jev::new(key, Duration::from_secs(10))?
+            .route(&config, "what is 2 + 2")
+            .await
+            .map_err(|e| anyhow::anyhow!("That key didn't work, nothing saved. {e:#}"))?;
+    }
+    secrets::set(key)?;
+    ui::ok(&format!("Key saved in {}. You're all set.", secrets::place()));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn logout() -> Result<ExitCode> {
+    if secrets::delete()? {
+        ui::ok(&format!("Key removed from {}.", secrets::place()));
+    } else {
+        ui::note("No saved key found, nothing to remove.");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn short(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n - 1).collect::<String>()) }
+}
+
+fn no(arg: &str) -> Result<ExitCode> {
+    use oh_engine::handlers::math;
+    let t = history::last_call()?;
+    let arg = arg.trim();
+    let is_number = !arg.is_empty() && arg.replace(',', ".").parse::<f64>().is_ok();
+    let (out, res, note) = if arg.is_empty() {
+        (None, None, None)
+    } else if is_number {
+        (None, Some(arg.replace(',', ".")), None)
+    } else if let Some(e) = math::fast_path(arg).or_else(|| math::eval(arg).ok().map(|_| arg.replace(' ', ""))) {
+        let r = math::eval(&e).ok();
+        (Some(e), r, None)
+    } else {
+        (None, None, Some(arg.to_string()))
+    };
+    history::feedback(&t, out.clone(), res.clone(), note.clone())?;
+    let said = match (t.outcome.as_str(), &t.output, &t.result) {
+        ("answer", Some(o), Some(r)) => format!("{} = {r}", math::pretty(o)),
+        ("nomatch", ..) => "not answered".into(),
+        ("planned", ..) => format!("sent to {} (coming soon)", t.choice.as_deref().unwrap_or("?")),
+        _ => "failed".into(),
+    };
+    ui::ok(&format!("Marked as wrong: \"{}\" → {said}", short(&t.text, 50)));
+    match (&out, &res, &note) {
+        (Some(o), Some(r), _) => ui::note(&format!("  correct: {} = {r}", math::pretty(o))),
+        (None, Some(r), _) => ui::note(&format!("  correct answer: {r}")),
+        (_, _, Some(n)) => ui::note(&format!("  note: {n}")),
+        _ => ui::note("  Thanks, it'll be fixed in the next training."),
+    }
+    Ok(ExitCode::SUCCESS)
+}

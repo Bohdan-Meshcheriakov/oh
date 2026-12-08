@@ -1,0 +1,51 @@
+# prompt<TAB>expected service (or none)
+bro what's 5 + 5 X 2?	math
+whats twelve times three	math
+(17 - 4) * 3 =?	math
+how much is 1024 divided by 16	math
+2,5 x 4 pls	math
+7 squared minus one	math
+15% of 80	math
+tip 18 percent on a 64 dollar bill	math
+need to send 5000$ with rate 7.21 in yuan	math
+car costs 5000 - winter shoes 320	math
+picture costs 30% more than 5000$	math
+salary 4200 minus tax 18%	math
+refactor the auth module to use the new jwt helper	none
+why does my go test hang on ci	none
+write a bash script that backs up postgres nightly	none
+what is the capital of australia	none
+explain how a kalman filter works	none
+fix the typo in README line 12	none
+summarize this file	none
+5 reasons to use rust over go	none
+k get pods is crashlooping, help	none
+add 2 tests for the parse function	none
+what's the time complexity of quicksort	none
+remember that I prefer short answers	none
+translate 'good morning' to german	none
+whats the weather in kyiv tomorrow	none
+draft an email to my landlord about the leak	none
+49 camels and 22 goose and 3 ducks	math
+50 breads and 50 milks spread to 3 people	math
+30$/h how much pays per month on awerage	math
+how many minutes in 3.5 hours	math
+I make 4500 a month, what's my hourly rate	math
+area of a circle with radius 5	math
+hypotenuse of a right triangle with legs 5 and 12	math
+volume of a cylinder radius 2 height 10	math
+round 2/3 to 2 decimals	math
+square root of 144	math
+30$/h how much per month on average	math
+I make 4500 a month, what's my hourly rate	math
+rent 40 a night for 2 weeks	math
+50 breads and 50 milks spread to 3 people	math
+49 camels and 22 goose and 3 ducks together	math
+picture costs 30% more than 5000$	math
+how many minutes in 3.5 hours	math
+write a python function that adds two numbers	none
+why does my rust build fail with E0382	none
+explain the difference between TCP and UDP	none
+summarize this article for me	none
+what is the capital of australia	none
+fix the failing test in auth.rs	none
