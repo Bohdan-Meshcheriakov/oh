@@ -103,7 +103,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             build: |c| Some(format!("{}*{}", c.get(2)?.as_str(), factor(num(c, 1)?, false))),
         },
         Rule {
-            re: Regex::new(&format!(r"{CUR}{N}\s*%\s*of{CUR}{N}{CUR}")).unwrap(),
+            re: Regex::new(&format!(r"{CUR}{N}\s*%\s*(?:of|from){CUR}{N}{CUR}")).unwrap(),
             build: |c| Some(format!("{}*{}/100", c.get(2)?.as_str(), c.get(1)?.as_str())),
         },
         Rule {
@@ -402,6 +402,7 @@ mod tests {
         assert_eq!(r("picture costs 30% more than 5000$").unwrap(), "6500");
         assert_eq!(r("laptop is 25% cheaper than $1600").unwrap(), "1200");
         assert_eq!(r("15% of 80").unwrap(), "12");
+        assert_eq!(r("what's 15% from 80").unwrap(), "12");
         assert_eq!(r("salary 4200 minus tax 18%").unwrap(), "3444");
         assert_eq!(r("dinner 80 plus tip 15%").unwrap(), "92");
         assert_eq!(r("4200 minus 18%").unwrap(), "3444");

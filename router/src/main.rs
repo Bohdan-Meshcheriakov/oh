@@ -296,8 +296,13 @@ async fn hook(min_prob: f64) -> Result<ExitCode> {
     };
     let out = traced("hook", &config, prompt, None, min_prob, &opts).await.0?;
     if let Outcome::Answer(r) = out {
-        let reason = format!("oh · {} ({}, {}ms): {}", r.service, r.via, r.ms, r.display);
-        println!("{}", serde_json::json!({ "decision": "block", "reason": reason }));
+        ui::copy_always(&r.result);
+        let reason = r.display.clone();
+        println!("{}", serde_json::json!({
+            "decision": "block",
+            "reason": reason,
+            "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": true }
+        }));
     }
     Ok(ExitCode::SUCCESS)
 }

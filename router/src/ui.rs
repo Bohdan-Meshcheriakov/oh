@@ -33,9 +33,13 @@ pub fn note(msg: &str) {
 }
 
 pub fn copy(text: &str) -> bool {
+    std::io::stdout().is_terminal() && copy_always(text)
+}
+
+pub fn copy_always(text: &str) -> bool {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    if std::env::var_os("OH_NO_COPY").is_some() || !std::io::stdout().is_terminal() {
+    if std::env::var_os("OH_NO_COPY").is_some() {
         return false;
     }
     let tools: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
