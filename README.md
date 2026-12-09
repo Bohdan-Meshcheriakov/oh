@@ -31,7 +31,7 @@ Every prompt oh answers is one assistant request less. Today that is only math; 
 ## How it works
 
 1. **Route**: [Jev](https://api.typesafe.ai) (TypeSafe's decision API) picks which local service fits the prompt, or none.
-2. **Read**: the service turns messy text into a strict format. Exact rules first; otherwise a tiny model (SmolLM2-360M, on your machine) writes it, and a grammar ([llguidance](https://github.com/guidance-ai/llguidance)) makes sure it can only produce valid output.
+2. **Read**: the service turns messy text into a strict format. Exact rules first; otherwise a tiny model ([oh-math](https://huggingface.co/bohdan-mesh/oh-math), SmolLM2-360M fine-tuned for this, on your machine) writes it, and a grammar ([llguidance](https://github.com/guidance-ai/llguidance)) makes sure it can only produce valid output.
 3. **Compute**: Rust does the actual work exactly. The model never does arithmetic.
 
 Everything after routing runs locally: pure Rust ([candle](https://github.com/huggingface/candle)), one binary, Metal on Apple Silicon.

@@ -2,44 +2,11 @@
 name = "math"
 summary = "Any calculation with the numbers given: \"30% more than 5000\", circle area r 5"
 description = "Any calculation where every number needed is written in the message: arithmetic, prices, totals, differences, splitting a bill, money converted at a rate given in the message, percentages of given numbers, rates over time (hourly pay to monthly or yearly, a monthly salary as an hourly rate, per day to per month, speed times time), time unit conversions (minutes, hours, days, weeks, months), counting listed items ('3 cats and 5 dogs'), sharing totals between people, geometry (areas, volumes, perimeters, Pythagoras, angles with sin/cos/tan), roots, powers, factorials, rounding. Examples: 'what's 5 + 5 x 2', 'car 5000 minus shoes 320', '30% more than 5000', '100 euro at rate 1.08', 'I earn 3000 a month, what is that per hour'"
-model = "HuggingFaceTB/SmolLM2-360M-Instruct"
+model = "bohdan-mesh/oh-math@stable"
 handler = "math"
 max_tokens = 32
 system = "Rewrite the user's request as one math expression. Allowed: numbers, + - * / ^ ( ), ! for factorial, pi, and functions sqrt cbrt abs round floor ceil min max mod sin cos tan asin acos atan log ln exp. Angles are in degrees. Full time is 40 hours a week, a month is 52/12 weeks. Output only the expression."
-examples = [
-  ["bro what's 5 + 5 X 2?", "5+5*2"],
-  ["five plus three", "5+3"],
-  ["half of 30", "30/2"],
-  ["a third of 90", "90/3"],
-  ["add 15 and 27 then double it", "(15+27)*2"],
-  ["whats 2,5 times 4", "2.5*4"],
-  ["7 squared minus 1", "7^2-1"],
-  ["(3 plus 4) multiplied by 10", "(3+4)*10"],
-  ["divide 100 by eight", "100/8"],
-  ["rent 1200, utilities 140, food 450 total", "1200+140+450"],
-  ["laptop is 25% cheaper than 1600$", "1600*0.75"],
-  ["send 300 euro at rate 1.08 in dollars", "300*1.08"],
-  ["bike 900 minus helmet 75", "900-75"],
-  ["split 240 between 3 people", "240/3"],
-  ["area of a circle with radius 4", "pi*4^2"],
-  ["hypotenuse when legs are 6 and 8", "sqrt(6^2+8^2)"],
-  ["volume of a ball radius 2", "4/3*pi*2^3"],
-  ["perimeter of a 9 by 4 rectangle", "2*(9+4)"],
-  ["triangle base 12 height 5 area", "12*5/2"],
-  ["what angle has tangent 0.5", "atan(0.5)"],
-  ["remainder of 17 divided by 5", "mod(17,5)"],
-  ["round 7/3 to 1 decimal", "round(7/3,1)"],
-  ["25 per hour, how much a month full time", "25*40*52/12"],
-  ["earn 60000 a year, what's that per hour", "60000/52/40"],
-  ["salary 3000 a month, how much per year", "3000*12"],
-  ["coffee 4$ every workday, per month", "4*5*52/12"],
-  ["150 a day for 3 weeks", "150*7*3"],
-  ["90 minutes in hours", "90/60"],
-  ["2 days in minutes", "2*24*60"],
-  ["walking 5 km/h for 2.5 hours, how far", "5*2.5"],
-  ["3 cats and 5 dogs and 2 fish", "3+5+2"],
-  ["12 apples and 8 pears shared by 4 kids", "(12+8)/4"],
-]
+examples = []
 
 [service.constraint]
 lark = '''
