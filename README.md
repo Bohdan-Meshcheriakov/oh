@@ -15,6 +15,19 @@ Answer small everyday prompts locally, in milliseconds, without a chatbot. Routi
 
 You always see the expression, so a wrong reading is easy to spot. The result is copied to the clipboard.
 
+## Why
+
+Rough numbers from an M1 MacBook, Claude Code with the hook:
+
+| | oh | assistant |
+|---|---|---|
+| time to answer | ~1-2 s (routing ~1 s, local part 2 ms with a rule, ~0.6 s with the model) | usually several seconds |
+| tokens sent | the prompt only, to Jev | the whole session context (system prompt, tools, files read, history): tens of thousands of tokens per request |
+| cost | Jev routing call | one full model request |
+| arithmetic | exact decimals | usually right, not guaranteed |
+
+Every prompt oh answers is one assistant request less. Today that is only math; each new service (units, currency, dates, time zones, ...) takes another class of small prompts off the assistant, so the saving grows with every service added. A local router would also remove the ~1 s routing call.
+
 ## How it works
 
 1. **Route**: [Jev](https://api.typesafe.ai) (TypeSafe's decision API) picks which local service fits the prompt, or none.
@@ -41,7 +54,9 @@ oh login
 oh doctor
 ```
 
-`oh login` stores your Jev API key in the OS keychain; `oh doctor` checks the setup. The first answer that needs the model downloads it (~700MB) to `~/.cache/oh/models/`.
+Get a Jev API key at [console.typesafe.ai](https://console.typesafe.ai/). `oh login` stores it in the OS keychain; `oh doctor` checks the setup. The first answer that needs the model downloads it (~700MB) to `~/.cache/oh/models/`.
+
+Using Claude Code? Add the hook from [Claude Code](#claude-code) to answer matching prompts there too.
 
 ## Use
 
