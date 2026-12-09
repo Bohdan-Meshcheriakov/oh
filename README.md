@@ -135,7 +135,7 @@ Logs: `~/.cache/oh/oh.log` (`oh logs`), daemon output `~/.cache/oh/serve.log`.
 
 ## Services
 
-A service is a `[[service]]` block in `services.toml`: a Hugging Face model, a system prompt, a few examples, an output constraint (regex, Lark grammar or JSON schema) and an optional Rust handler (`engine/src/handlers/`). Copy the file to `~/.config/oh/services.toml` to add your own. Llama-architecture models with a ChatML template (SmolLM2, Llama) for now.
+A service is a `[[service]]` block in `services.toml`: a Hugging Face model (`org/name@revision`, revision = branch, tag or commit, default `main`; oh checks which commit it points to on every model load and downloads only files that changed when it moved, then deletes versions no longer used; offline it keeps the cached copy), a system prompt, a few examples, an output constraint (regex, Lark grammar or JSON schema) and an optional Rust handler (`engine/src/handlers/`). Copy the file to `~/.config/oh/services.toml` to add your own. Llama-architecture models with a ChatML template (SmolLM2, Llama) for now.
 
 `oh eval` checks routing on `router/eval/cases.tsv` (`prompt<TAB>service|none`): accuracy, confusions, consistency and a suggested `OH_MIN_PROB`.
 

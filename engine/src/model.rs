@@ -33,6 +33,9 @@ impl Model {
             Err(e) if !Path::new(id).is_dir() => {
                 eprintln!("oh: cached model {id} looks broken ({e:#}), downloading again");
                 std::fs::remove_dir_all(&dir).ok();
+                if let Some(root) = dir.parent() {
+                    std::fs::remove_dir_all(root.join("blobs")).ok();
+                }
                 let dir = resolve(id, progress)?;
                 Self::load_dir(&dir).context("model files are broken even after a fresh download")
             }
@@ -157,11 +160,117 @@ fn device() -> Device {
 
 pub fn cached_bytes(id: &str) -> Option<u64> {
     let local = Path::new(id);
-    let dir = if local.is_dir() { local.to_path_buf() } else { cache_dir().join("models").join(id.replace('/', "--")) };
+    let dir = if local.is_dir() {
+        local.to_path_buf()
+    } else {
+        let (repo, rev) = split(id);
+        cached_commit(repo, rev)?
+    };
     FILES
         .iter()
         .map(|f| std::fs::metadata(dir.join(f)).ok().map(|m| m.len()))
         .sum::<Option<u64>>()
+}
+
+pub fn split(id: &str) -> (&str, &str) {
+    match id.rsplit_once('@') {
+        Some((repo, rev)) if !repo.is_empty() && !rev.is_empty() => (repo, rev),
+        _ => (id, "main"),
+    }
+}
+
+fn repo_dir(repo: &str) -> PathBuf {
+    cache_dir().join("models").join(repo.replace('/', "--"))
+}
+
+fn ref_file(repo: &str, rev: &str) -> PathBuf {
+    repo_dir(repo).join("refs").join(rev.replace('/', "--"))
+}
+
+fn complete(dir: &Path) -> bool {
+    FILES.iter().all(|f| dir.join(f).exists())
+}
+
+fn cached_commit(repo: &str, rev: &str) -> Option<PathBuf> {
+    let sha = std::fs::read_to_string(ref_file(repo, rev)).ok()?;
+    let dir = repo_dir(repo).join(sha.trim());
+    complete(&dir).then_some(dir)
+}
+
+struct Remote {
+    sha: String,
+    blobs: std::collections::HashMap<String, String>,
+}
+
+fn remote_commit(repo: &str, rev: &str) -> Result<Remote> {
+    let url = format!("https://huggingface.co/api/models/{repo}/revision/{rev}?blobs=true");
+    let mut req = ureq::get(&url).config().timeout_global(Some(std::time::Duration::from_secs(10))).build();
+    if let Ok(t) = std::env::var("HF_TOKEN") {
+        req = req.header("Authorization", &format!("Bearer {t}"));
+    }
+    let body = req.call()?.into_body().read_to_string()?;
+    let v: serde_json::Value = serde_json::from_str(&body).with_context(|| format!("parse {url}"))?;
+    let sha = v["sha"].as_str().map(str::to_string).ok_or_else(|| anyhow!("no commit in {url}"))?;
+    let blobs = v["siblings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| {
+            let name = f["rfilename"].as_str()?;
+            let key = f["lfs"]["sha256"].as_str().or_else(|| f["blobId"].as_str())?;
+            Some((name.to_string(), key.to_string()))
+        })
+        .collect();
+    Ok(Remote { sha, blobs })
+}
+
+fn hint(e: &anyhow::Error) -> &'static str {
+    match fatal_status(e) {
+        Some(401 | 403 | 404) => {
+            "not found on Hugging Face, or private/gated (check the model name and @revision in services.toml, set HF_TOKEN for private models)"
+        }
+        Some(_) => "rejected by Hugging Face",
+        None => "offline? private model needs HF_TOKEN; or set model to a local dir",
+    }
+}
+
+const MANIFEST: &str = ".blobs";
+
+fn prune(repo: &str) {
+    let root = repo_dir(repo);
+    let keep: Vec<String> = std::fs::read_dir(root.join("refs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok().map(|s| s.trim().to_string()))
+        .collect();
+    let mut used = std::collections::HashSet::new();
+    for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name == "refs" || name == "blobs" {
+            continue;
+        }
+        let p = e.path();
+        if keep.contains(&name) {
+            let manifest = std::fs::read_to_string(p.join(MANIFEST)).unwrap_or_default();
+            used.extend(manifest.lines().filter_map(|l| l.split_once(' ')).map(|(_, k)| k.to_string()));
+            continue;
+        }
+        if p.is_dir() { std::fs::remove_dir_all(&p).ok() } else { std::fs::remove_file(&p).ok() };
+    }
+    for e in std::fs::read_dir(root.join("blobs")).into_iter().flatten().flatten() {
+        if !used.contains(&*e.file_name().to_string_lossy()) {
+            std::fs::remove_file(e.path()).ok();
+        }
+    }
+}
+
+fn link(blob: &Path, dst: &Path) -> Result<()> {
+    std::fs::remove_file(dst).ok();
+    if std::fs::hard_link(blob, dst).is_err() {
+        std::fs::copy(blob, dst).with_context(|| format!("copy {} to {}", blob.display(), dst.display()))?;
+    }
+    Ok(())
 }
 
 fn resolve(id: &str, progress: &dyn Fn(String)) -> Result<PathBuf> {
@@ -169,29 +278,47 @@ fn resolve(id: &str, progress: &dyn Fn(String)) -> Result<PathBuf> {
     if local.is_dir() {
         return Ok(local.to_path_buf());
     }
-    let dir = cache_dir().join("models").join(id.replace('/', "--"));
+    let (repo, rev) = split(id);
+    let remote = match remote_commit(repo, rev) {
+        Ok(r) => r,
+        Err(e) => {
+            if let Some(dir) = cached_commit(repo, rev) {
+                eprintln!("oh: could not check {id} for updates ({e:#}), using the cached copy");
+                return Ok(dir);
+            }
+            let h = hint(&e);
+            return Err(e.context(format!("{id}: {h}")));
+        }
+    };
+    let sha = remote.sha;
+    let dir = repo_dir(repo).join(&sha);
+    let blobs = repo_dir(repo).join("blobs");
     std::fs::create_dir_all(&dir)?;
+    std::fs::create_dir_all(&blobs)?;
+    let mut manifest = String::new();
     for f in FILES {
+        let key = remote.blobs.get(f).cloned().ok_or_else(|| anyhow!("{id}: {f} missing in the repo at {sha}"))?;
+        manifest.push_str(&format!("{f} {key}\n"));
         let dst = dir.join(f);
-        if dst.exists() {
+        let blob = blobs.join(&key);
+        if dst.exists() && blob.exists() {
             continue;
         }
-        let url = format!("https://huggingface.co/{id}/resolve/main/{f}");
+        if blob.exists() {
+            link(&blob, &dst)?;
+            continue;
+        }
+        let url = format!("https://huggingface.co/{repo}/resolve/{sha}/{f}");
         let mut last = None;
         for attempt in 1..=DOWNLOAD_ATTEMPTS {
-            match download(&url, &dst, &|pct| progress(format!("downloading {f} {pct}%"))) {
+            match download(&url, &blob, &|pct| progress(format!("downloading {f} {pct}%"))) {
                 Ok(()) => {
                     last = None;
                     break;
                 }
                 Err(e) if fatal_status(&e).is_some() => {
-                    let hint = match fatal_status(&e) {
-                        Some(401 | 403 | 404) => {
-                            "not found on Hugging Face, or private/gated (check the model name in services.toml, set HF_TOKEN for private models)"
-                        }
-                        _ => "rejected by Hugging Face",
-                    };
-                    return Err(e.context(format!("{id}/{f}: {hint}")));
+                    let h = hint(&e);
+                    return Err(e.context(format!("{id}/{f}: {h}")));
                 }
                 Err(e) => {
                     eprintln!("oh: download {url} attempt {attempt}/{DOWNLOAD_ATTEMPTS} failed: {e:#}");
@@ -202,11 +329,16 @@ fn resolve(id: &str, progress: &dyn Fn(String)) -> Result<PathBuf> {
             }
         }
         if let Some(e) = last {
-            return Err(e.context(format!(
-                "could not download {id}/{f} (offline? private model needs HF_TOKEN; or set model to a local dir)"
-            )));
+            let h = hint(&e);
+            return Err(e.context(format!("could not download {id}/{f} ({h})")));
         }
+        link(&blob, &dst)?;
     }
+    std::fs::write(dir.join(MANIFEST), manifest)?;
+    let rf = ref_file(repo, rev);
+    std::fs::create_dir_all(rf.parent().unwrap_or(&dir))?;
+    std::fs::write(&rf, &sha)?;
+    prune(repo);
     Ok(dir)
 }
 
@@ -276,4 +408,17 @@ pub fn chatml(system: Option<&str>, examples: &[(String, String)], text: &str) -
         prefix.push_str(&format!("<|im_start|>user\n{q}<|im_end|>\n<|im_start|>assistant\n{a}<|im_end|>\n"));
     }
     Prompt { prefix, suffix: format!("<|im_start|>user\n{text}<|im_end|>\n<|im_start|>assistant\n") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split;
+
+    #[test]
+    fn split_revision() {
+        assert_eq!(split("bohdan-mesh/oh-math@stable"), ("bohdan-mesh/oh-math", "stable"));
+        assert_eq!(split("bohdan-mesh/oh-math"), ("bohdan-mesh/oh-math", "main"));
+        assert_eq!(split("org/m@537c472e"), ("org/m", "537c472e"));
+        assert_eq!(split("org/m@"), ("org/m@", "main"));
+    }
 }
