@@ -1,5 +1,7 @@
+features := if os() == "macos" { if arch() == "aarch64" { "--features metal" } else { "" } } else { "" }
+
 install:
-    cargo install --path router --features metal
+    cargo install --path router {{features}}
 
 test:
     cargo test
