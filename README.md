@@ -1,6 +1,6 @@
 # oh
 
-Answer small everyday prompts locally, in milliseconds, without a chatbot.
+Answer small everyday prompts locally, in milliseconds, without a chatbot. Routing uses the Jev API for now; a local classifier can replace it later.
 
 ```
 ❯ oh bro what's 5 + 5 X 2
@@ -25,14 +25,23 @@ Everything after routing runs locally: pure Rust ([candle](https://github.com/hu
 
 ## Install
 
+Apple Silicon:
+
 ```sh
 cargo install --git https://github.com/Bohdan-Meshcheriakov/oh oh --features metal
+oh login
+oh doctor
+```
+
+Anything else:
+
+```sh
 cargo install --git https://github.com/Bohdan-Meshcheriakov/oh oh
 oh login
 oh doctor
 ```
 
-The first line is for Apple Silicon, the second for anything else. `oh login` stores your Jev API key in the OS keychain; `oh doctor` checks the setup. The first answer that needs the model downloads it (~700MB) to `~/.cache/oh/models/`.
+`oh login` stores your Jev API key in the OS keychain; `oh doctor` checks the setup. The first answer that needs the model downloads it (~700MB) to `~/.cache/oh/models/`.
 
 ## Use
 
@@ -67,7 +76,7 @@ Answer matching prompts before they reach Claude. In `~/.claude/settings.json`:
 }
 ```
 
-Matched prompt: the answer is shown and nothing goes to Claude. Anything else, or any error: the prompt goes to Claude as usual. Prompts over 200 characters, slash commands and prompts starting with `!!` are never intercepted.
+Matched prompt: Claude Code shows the answer as a blocked prompt (`80 × 15 ÷ 100 = 12`), the result is copied to the clipboard and nothing goes to Claude. Anything else, or any error: the prompt goes to Claude as usual. Prompts over 200 characters, slash commands and prompts starting with `!!` are never intercepted.
 
 ## Wrong answer? `oh no`
 
@@ -91,19 +100,19 @@ oh sends your prompt to Jev for routing and nothing anywhere else. Your history 
 
 ## Config
 
-| var | default | |
-|---|---|---|
-| `JEV_API_KEY` | | prefer `oh login` (keychain) |
-| `JEV_BASE_URL` | `https://api.typesafe.ai/v1` | |
-| `JEV_MODEL` | `jev-latest` | |
-| `JEV_TIMEOUT_S` | `20` | interactive; the hook always uses 3s |
-| `OH_MIN_PROB` | `0.8` | how sure Jev must be to answer |
-| `OH_ADDR` | `127.0.0.1:7410` | local service daemon |
-| `OH_MAX_LOADED` | `3` | models kept in memory |
-| `OH_IDLE_MIN` | `15` | daemon exits after idle minutes (`0` = never) |
-| `OH_SERVICES` | | custom `services.toml` |
-| `OH_SHARE_URL` | | where `oh share` sends |
-| `OH_NO_COPY`, `OH_NO_ANIM`, `OH_NO_KEYRING`, `OH_NO_HISTORY` | | turn off clipboard, download animation, keychain, history |
+| var                                                          | default                      |                                                           |
+| ------------------------------------------------------------ | ---------------------------- | --------------------------------------------------------- |
+| `JEV_API_KEY`                                                |                              | prefer `oh login` (keychain)                              |
+| `JEV_BASE_URL`                                               | `https://api.typesafe.ai/v1` |                                                           |
+| `JEV_MODEL`                                                  | `jev-latest`                 |                                                           |
+| `JEV_TIMEOUT_S`                                              | `20`                         | interactive; the hook always uses 3s                      |
+| `OH_MIN_PROB`                                                | `0.8`                        | how sure Jev must be to answer                            |
+| `OH_ADDR`                                                    | `127.0.0.1:7410`             | local service daemon                                      |
+| `OH_MAX_LOADED`                                              | `3`                          | models kept in memory                                     |
+| `OH_IDLE_MIN`                                                | `15`                         | daemon exits after idle minutes (`0` = never)             |
+| `OH_SERVICES`                                                |                              | custom `services.toml`                                    |
+| `OH_SHARE_URL`                                               |                              | where `oh share` sends                                    |
+| `OH_NO_COPY`, `OH_NO_ANIM`, `OH_NO_KEYRING`, `OH_NO_HISTORY` |                              | turn off clipboard, download animation, keychain, history |
 
 Settings can also live in `~/.config/oh/.env` (see `.env.example`). Key lookup order: `JEV_API_KEY`, keychain, env file. On macOS the key goes through `/usr/bin/security`, so upgrades never trigger Keychain prompts.
 
