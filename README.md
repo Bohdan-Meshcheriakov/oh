@@ -38,28 +38,35 @@ Everything after routing runs locally: pure Rust ([candle](https://github.com/hu
 
 ## Install
 
-Apple Silicon:
+macOS or Linux, Homebrew:
 
 ```sh
-cargo install --git https://github.com/Bohdan-Meshcheriakov/oh oh --features metal
+brew install Bohdan-Meshcheriakov/tap/oh
+```
+
+macOS or Linux, no Homebrew:
+
+```sh
+curl -LsSf https://github.com/Bohdan-Meshcheriakov/oh/releases/latest/download/oh-installer.sh | sh
+```
+
+Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/Bohdan-Meshcheriakov/oh/releases/latest/download/oh-installer.ps1 | iex"
+```
+
+Then:
+
+```sh
 oh login
 oh doctor
 ```
 
-Linux or Windows with an NVIDIA GPU (needs the CUDA toolkit, `nvcc` on `PATH`):
+Prebuilt binaries use Metal on Apple Silicon and the CPU everywhere else. For an NVIDIA GPU on Linux or Windows, build from source with the Rust toolchain and the CUDA toolkit (`nvcc` on `PATH`):
 
 ```sh
 cargo install --git https://github.com/Bohdan-Meshcheriakov/oh oh --features cuda
-oh login
-oh doctor
-```
-
-Anything else (CPU):
-
-```sh
-cargo install --git https://github.com/Bohdan-Meshcheriakov/oh oh
-oh login
-oh doctor
 ```
 
 Get a Jev API key at [console.typesafe.ai](https://console.typesafe.ai/). `oh login` stores it in the OS keychain; `oh doctor` checks the setup. The first answer that needs the model downloads it (~700MB) to `~/.cache/oh/models/`.
@@ -153,6 +160,8 @@ A service is a `[[service]]` block in `services.toml`: a Hugging Face model (`or
 just test
 just install
 ```
+
+Release: bump `version` in `Cargo.toml`, commit, then `git tag v0.x.y && git push --tags`. The `Release` workflow builds macOS, Linux and Windows binaries, publishes a GitHub release with installers and updates the Homebrew formula in `Bohdan-Meshcheriakov/homebrew-tap`.
 
 `oh serve` runs the daemon in the foreground: `curl -s localhost:7410/s/math -H 'content-type: application/json' -d '{"text":"half of 30"}'`.
 
