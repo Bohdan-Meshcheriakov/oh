@@ -34,7 +34,7 @@ Every prompt oh answers is one assistant request less. Today that is only math; 
 2. **Read**: the service turns messy text into a strict format. Exact rules first; otherwise a tiny model ([oh-math](https://huggingface.co/bohdan-mesh/oh-math), SmolLM2-360M fine-tuned for this, on your machine) writes it, and a grammar ([llguidance](https://github.com/guidance-ai/llguidance)) makes sure it can only produce valid output.
 3. **Compute**: Rust does the actual work exactly. The model never does arithmetic.
 
-Everything after routing runs locally: pure Rust ([candle](https://github.com/huggingface/candle)), one binary, Metal on Apple Silicon.
+Everything after routing runs locally: pure Rust ([candle](https://github.com/huggingface/candle)), one binary, Metal on Apple Silicon, CUDA on NVIDIA GPUs, CPU otherwise.
 
 ## Install
 
@@ -46,7 +46,15 @@ oh login
 oh doctor
 ```
 
-Anything else:
+Linux or Windows with an NVIDIA GPU (needs the CUDA toolkit, `nvcc` on `PATH`):
+
+```sh
+cargo install --git https://github.com/Bohdan-Meshcheriakov/oh oh --features cuda
+oh login
+oh doctor
+```
+
+Anything else (CPU):
 
 ```sh
 cargo install --git https://github.com/Bohdan-Meshcheriakov/oh oh

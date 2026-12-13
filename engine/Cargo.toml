@@ -8,6 +8,7 @@ description.workspace = true
 
 [features]
 metal = ["candle-core/metal", "candle-nn/metal", "candle-transformers/metal"]
+cuda = ["candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
 
 [dependencies]
 anyhow.workspace = true

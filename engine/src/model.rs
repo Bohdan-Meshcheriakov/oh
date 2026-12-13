@@ -155,6 +155,10 @@ fn device() -> Device {
     if let Ok(d) = Device::new_metal(0) {
         return d;
     }
+    #[cfg(feature = "cuda")]
+    if let Ok(d) = Device::new_cuda(0) {
+        return d;
+    }
     Device::Cpu
 }
 

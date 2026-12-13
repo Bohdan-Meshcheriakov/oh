@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [features]
 metal = ["oh-engine/metal"]
+cuda = ["oh-engine/cuda"]
 
 [dependencies]
 anyhow.workspace = true
