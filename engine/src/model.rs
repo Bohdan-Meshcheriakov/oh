@@ -151,7 +151,7 @@ fn grammar(c: &Constraint) -> TopLevelGrammar {
 }
 
 fn device() -> Device {
-    #[cfg(feature = "metal")]
+    #[cfg(any(feature = "metal", all(target_os = "macos", target_arch = "aarch64")))]
     if let Ok(d) = Device::new_metal(0) {
         return d;
     }
