@@ -9,8 +9,8 @@ Answer small everyday prompts locally, in milliseconds, without a chatbot. Routi
 5000 × 1.3 = 6500
 ❯ oh 30$/h how much per month on average
 30 × 40 × 52 ÷ 12 = 5200
-❯ oh hypotenuse of a right triangle with legs 5 and 12
-√(5^2 + 12^2) = 13
+❯ oh volume of a box 2m by 3m by 4m
+2 × 3 × 4 = 24
 ```
 
 You always see the expression, so a wrong reading is easy to spot. The result is copied to the clipboard.
