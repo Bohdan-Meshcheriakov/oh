@@ -76,7 +76,7 @@ enum Cmd {
     No { correct: Vec<String> },
     #[command(about = "Send your `oh no` examples to the oh maintainers to train better models (asks first)")]
     Share {
-        #[arg(long, help = "Also send answers you did not mark as wrong")]
+        #[arg(long, help = "Also send prompts oh did not route to a service, like those typed in Claude Code")]
         all: bool,
         #[arg(long, help = "Only show what would be sent")]
         dry_run: bool,

@@ -34,7 +34,7 @@ fn collect(entries: Vec<Entry>, all: bool) -> (Vec<String>, Vec<Item>) {
             continue;
         }
         let f = fb.get(&t.id);
-        if f.is_none() && !routed_by_jev(&t) && !(all && t.outcome == "answer") {
+        if !all && f.is_none() && !routed_to_service(&t) {
             continue;
         }
         ids.push(t.id.clone());
@@ -63,11 +63,8 @@ fn collect(entries: Vec<Entry>, all: bool) -> (Vec<String>, Vec<Item>) {
     (ids, items)
 }
 
-fn routed_by_jev(t: &Trace) -> bool {
-    match t.routed.as_deref() {
-        Some(r) => r == "jev",
-        None => t.choice.is_some(),
-    }
+fn routed_to_service(t: &Trace) -> bool {
+    t.choice.as_deref().is_some_and(|c| c != "none")
 }
 
 fn line(i: usize, it: &Item) -> String {
@@ -95,15 +92,24 @@ pub async fn run(all: bool, dry_run: bool) -> Result<ExitCode> {
     let (ids, items) = collect(history::all()?, all);
     if items.is_empty() {
         ui::ok("Nothing new to share since the last time.");
+        if !all && !collect(history::all()?, true).1.is_empty() {
+            ui::note("oh share --all also offers prompts oh didn't route to a service.");
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let dest = url();
     println!("oh share sends examples from your local history to the oh maintainers, to train better models.\n");
     println!("What is sent: only the {} example(s) listed below: your prompt, which service Jev picked", items.len());
     println!("and how sure it was ([service %]), what oh answered and your correction, plus the list of oh");
-    println!("services Jev chose from. This includes prompts oh did NOT answer, for example what you typed");
-    println!("in Claude Code: read the list before saying yes. Emails, links, phone numbers and key-like");
-    println!("strings are replaced before sending. No name, account, machine info or other history.");
+    if all {
+        println!("services Jev chose from. With --all this includes prompts oh did NOT answer, for example what");
+        println!("you typed in Claude Code: read the list before saying yes.");
+    } else {
+        println!("services Jev chose from. Only prompts oh routed to a service, or that you marked with oh no;");
+        println!("oh share --all also offers the rest, like prompts typed in Claude Code that oh passed on.");
+    }
+    println!("Emails, links, phone numbers and key-like strings are replaced before sending. No name,");
+    println!("account, machine info or other history.");
     println!("Where: {dest}");
     println!("Use: training and testing oh's models and a future local router; examples may end up in");
     println!("published training datasets.");
@@ -149,30 +155,54 @@ pub async fn run(all: bool, dry_run: bool) -> Result<ExitCode> {
 mod tests {
     use super::*;
 
-    fn call(id: &str, outcome: &str, routed: Option<&str>) -> Entry {
+    fn call(id: &str, outcome: &str, choice: &str) -> Entry {
         let mut t = Trace::new("hook", "write me a poem");
         t.id = id.into();
         t.outcome = outcome.into();
-        t.choice = Some("none".into());
+        t.choice = Some(choice.into());
         t.prob = Some(0.97);
-        t.routed = routed.map(str::to_string);
-        t.probs = Some(std::collections::BTreeMap::from([("none".to_string(), 0.97), ("math".to_string(), 0.03)]));
+        t.routed = Some("jev".into());
+        t.probs = Some(std::collections::BTreeMap::from([(choice.to_string(), 0.97), ("other".to_string(), 0.03)]));
         Entry::Call(t)
     }
 
-    #[test]
-    fn shares_every_jev_decision_once() {
-        let entries = vec![
-            call("1", "nomatch", Some("jev")),
-            call("2", "answer", Some("direct")),
-            call("3", "nomatch", None),
-            call("4", "nomatch", Some("jev")),
+    fn entries() -> Vec<Entry> {
+        let mut direct = Trace::new("ask", "2+2");
+        direct.id = "5".into();
+        direct.outcome = "answer".into();
+        direct.choice = Some("math".into());
+        direct.routed = Some("direct".into());
+        vec![
+            call("1", "nomatch", "none"),
+            call("2", "answer", "math"),
+            call("3", "answer", "weather"),
+            call("4", "answer", "math"),
+            Entry::Call(direct),
+            call("6", "nomatch", "none"),
+            Entry::Feedback(history::Feedback {
+                ts: "x".into(),
+                reference: "6".into(),
+                verdict: "wrong".into(),
+                correct_output: None,
+                correct_result: None,
+                note: None,
+            }),
             Entry::Shared(history::Shared { ts: "x".into(), refs: vec!["4".into()] }),
-        ];
-        let (ids, items) = collect(entries, false);
-        assert_eq!(ids, vec!["1", "3"]);
-        assert_eq!(items[0].probs.as_ref().unwrap().len(), 2);
-        assert!(line(0, &items[0]).contains("[none 97%]"));
+        ]
     }
 
+    #[test]
+    fn default_shares_only_service_calls_and_marked() {
+        let (ids, items) = collect(entries(), false);
+        assert_eq!(ids, vec!["2", "3", "5", "6"]);
+        assert!(items[3].wrong);
+        assert!(line(0, &items[0]).contains("[math 97%]"));
+    }
+
+    #[test]
+    fn all_shares_everything_unshared() {
+        let (ids, items) = collect(entries(), true);
+        assert_eq!(ids, vec!["1", "2", "3", "5", "6"]);
+        assert_eq!(items[0].probs.as_ref().unwrap().len(), 2);
+    }
 }

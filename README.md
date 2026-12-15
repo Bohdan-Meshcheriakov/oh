@@ -155,8 +155,9 @@ oh sends your prompt to Jev for routing. Weather sends only coordinates of a cit
 - it says where it goes and what for: training better oh models
 - nothing is sent until you type `yes`
 - each example is sent at most once
-- it includes every routing decision Jev made (your prompt, the service it picked and its confidence for each service, and the service list it chose from), also for prompts oh didn't answer: data for a future local router
-- `oh share --dry-run` only shows; `--all` also offers answers to `oh -s` calls
+- by default it offers prompts oh routed to a service (answered right or wrong) and anything you marked with `oh no`, each with Jev's routing decision (the service it picked, its confidence for each service, and the service list it chose from)
+- `oh share --all` offers every prompt not shared yet, also the ones oh passed on (like prompts typed in Claude Code): data for a future local router
+- `--dry-run` only shows what that mode would send: `oh share --dry-run`, `oh share --all --dry-run`
 
 ## Config
 
