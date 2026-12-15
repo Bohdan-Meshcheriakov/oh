@@ -1,0 +1,39 @@
+name: Server image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/**"
+      - "share/**"
+      - "Cargo.lock"
+      - ".github/workflows/server.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  image:
+    if: vars.OH_SERVER_IMAGE != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+      - uses: docker/login-action@v3
+        with:
+          registry: us-central1-docker.pkg.dev
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and push
+        run: |
+          TAG="$(date -u +%Y%m%d%H%M%S)-${GITHUB_SHA::8}"
+          docker buildx build -f server/Dockerfile -t "${{ vars.OH_SERVER_IMAGE }}:$TAG" --push .
+          echo "pushed ${{ vars.OH_SERVER_IMAGE }}:$TAG"

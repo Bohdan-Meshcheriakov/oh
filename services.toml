@@ -28,3 +28,25 @@ name = "weather"
 summary = "Weather now, today, tomorrow, this week: \"will it rain tomorrow\", weather in Lviv"
 description = "Weather forecast or current conditions: temperature, rain, snow, wind, whether to take an umbrella or a jacket, for now, today, tonight, tomorrow, a weekday, the weekend or the coming week, at the user's own location or in a named city. Not climate statistics, past weather, weather news or code about weather"
 handler = "weather"
+
+[[service]]
+name = "facts"
+summary = "Encyclopedia facts: \"capital of australia\", who was Ada Lovelace"
+description = "A short encyclopedia fact about a well-known person, place, country, organization, building, work, event or concept, the kind of thing the first paragraph of its Wikipedia article answers: who someone is or was, what something is, a capital, population, birth or death date, when something was built or founded, where it is, how tall it is, who wrote it, its language, currency or leader. Not news or anything that changes daily (prices, scores, weather, stock, exchange rates), not opinions, advice, comparisons, explanations of how things work, code, calculations, or anything about the user, their files or their project"
+handler = "facts"
+max_tokens = 24
+system = "Rewrite the user's question as fact(topic; aspect). topic is the Wikipedia article title it is about, in English. aspect is one of: who, what, capital, population, born, died, built, founded, location, height, area, author, language, currency, leader, date. Output only fact(topic; aspect)."
+examples = []
+
+[service.constraint]
+lark = '''
+start: "fact(" TOPIC "; " ASPECT ")"
+TOPIC: /[^;()\n]{1,60}/
+ASPECT: "who" | "what" | "capital" | "population" | "born" | "died" | "built" | "founded" | "location" | "height" | "area" | "author" | "language" | "currency" | "leader" | "date"
+'''
+
+[[service]]
+name = "news"
+summary = "Headlines: \"news\", world news, local news, latest on OpenAI"
+description = "Current news headlines: what is happening today or recently in the world, in the user's city or country, in a named place, or about a named company, person or topic (latest on, any updates about, what happened with). Not explanations, opinions or analysis of news, not encyclopedia facts, not weather, prices or sports scores"
+handler = "news"

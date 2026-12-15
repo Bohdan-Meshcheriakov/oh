@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 const TAIL_BYTES: u64 = 256 * 1024;
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Entry {
@@ -44,6 +45,41 @@ fn append(e: &Entry) -> Result<()> {
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path())?;
     writeln!(f, "{}", serde_json::to_string(e)?)?;
     Ok(())
+}
+
+pub fn services_path() -> PathBuf {
+    data_dir().join("routing_services.jsonl")
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ServicesSnapshot {
+    pub hash: String,
+    pub ts: String,
+    pub snapshot: serde_json::Value,
+}
+
+fn load_services() -> Vec<ServicesSnapshot> {
+    std::fs::read_to_string(services_path())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+pub fn services_seen(config: &oh_engine::config::Config) -> String {
+    let (hash, snapshot) = crate::jev::services_snapshot(config);
+    if std::env::var_os("OH_NO_HISTORY").is_none() && !load_services().iter().any(|s| s.hash == hash) {
+        let line = ServicesSnapshot { hash: hash.clone(), ts: now_utc(), snapshot };
+        let _ = std::fs::create_dir_all(data_dir()).and_then(|_| {
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(services_path())?;
+            writeln!(f, "{}", serde_json::to_string(&line).unwrap_or_default())
+        });
+    }
+    hash
+}
+
+pub fn services(hashes: &std::collections::HashSet<String>) -> std::collections::HashMap<String, serde_json::Value> {
+    load_services().into_iter().filter(|s| hashes.contains(&s.hash)).map(|s| (s.hash, s.snapshot)).collect()
 }
 
 pub fn record(t: &Trace) {
@@ -120,5 +156,12 @@ mod tests {
         });
         let line = serde_json::to_string(&f).unwrap();
         assert!(line.contains("\"kind\":\"feedback\"") && line.contains("\"ref\":\"1\""));
+    }
+
+    #[test]
+    fn old_call_lines_still_parse() {
+        let old = r#"{"kind":"call","id":"1","ts":"x","cmd":"ask","text":"7*6","choice":"math","prob":1.0,"outcome":"answer"}"#;
+        let Entry::Call(t) = serde_json::from_str::<Entry>(old).unwrap() else { panic!() };
+        assert!(t.probs.is_none() && t.routed.is_none() && t.services.is_none());
     }
 }

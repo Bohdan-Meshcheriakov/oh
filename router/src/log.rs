@@ -1,6 +1,7 @@
 use anyhow::Result;
 use oh_engine::config::cache_dir;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,6 +19,14 @@ pub struct Trace {
     pub choice: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prob: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probs: Option<BTreeMap<String, f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub services: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jev_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jev_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]

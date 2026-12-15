@@ -312,6 +312,12 @@ pub async fn serve(addr: &str, config: Config) -> Result<()> {
     if engine.config.services.iter().any(|s| !s.planned && s.handler.as_deref() == Some("weather")) {
         tokio::task::spawn_blocking(handlers::weather::prefetch_home);
     }
+    if engine.config.services.iter().any(|s| !s.planned && s.handler.as_deref() == Some("facts")) {
+        tokio::task::spawn_blocking(handlers::facts::prefetch);
+    }
+    if engine.config.services.iter().any(|s| !s.planned && s.handler.as_deref() == Some("news")) {
+        tokio::task::spawn_blocking(handlers::news::prefetch);
+    }
     if let Some(limit) = idle_limit() {
         let e = engine.clone();
         tokio::spawn(async move {

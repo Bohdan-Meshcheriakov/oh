@@ -1,6 +1,6 @@
 # oh
 
-Rust workspace: `router/` (bin `oh`: Jev routing, CLI, Claude Code hook, history, `oh no`/`oh share`) + `engine/` (daemon, candle + llguidance services, rule handlers). See README.md.
+Rust workspace: `router/` (bin `oh`: Jev routing, CLI, Claude Code hook, history, `oh no`/`oh share`) + `engine/` (daemon, candle + llguidance services, rule handlers) + `share/` (`oh share` payload + redaction) + `server/` (bin `oh-server`, receives shares into GCS; not part of cargo-dist releases). See README.md.
 
 Public repo (Apache-2.0): conventional commits (`feat(scope): …`), no secrets, no personal data, no training data.
 

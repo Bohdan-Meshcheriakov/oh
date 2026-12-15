@@ -1,13 +1,17 @@
 use anyhow::{Result, bail};
 
 pub mod calc;
+pub mod facts;
 pub mod math;
+pub mod news;
 pub mod weather;
 
 pub fn fast_path(handler: Option<&str>, text: &str) -> Option<String> {
     match handler {
         Some("math") => math::fast_path(text),
         Some("weather") => weather::fast_path(text),
+        Some("facts") => facts::fast_path(text),
+        Some("news") => news::fast_path(text),
         _ => None,
     }
 }
@@ -15,6 +19,8 @@ pub fn fast_path(handler: Option<&str>, text: &str) -> Option<String> {
 pub fn usable(handler: Option<&str>, output: &str) -> bool {
     match handler {
         Some("weather") => true,
+        Some("news") => news::parse(output).is_ok(),
+        Some("facts") => facts::parse(output).is_ok(),
         _ => finish(handler, output).is_ok(),
     }
 }
@@ -23,6 +29,8 @@ pub fn finish(handler: Option<&str>, output: &str) -> Result<String> {
     match handler {
         Some("math") => math::eval(output),
         Some("weather") => weather::finish(output),
+        Some("facts") => facts::finish(output),
+        Some("news") => news::finish(output),
         None | Some("echo") => Ok(output.trim().to_string()),
         Some(h) => bail!("unknown handler {h}"),
     }
@@ -30,7 +38,7 @@ pub fn finish(handler: Option<&str>, output: &str) -> Result<String> {
 
 pub fn failure(handler: Option<&str>, e: &anyhow::Error) -> String {
     match handler {
-        Some("weather") => format!("{e:#}"),
+        Some("weather") | Some("facts") | Some("news") => format!("{e:#}"),
         _ => format!("Couldn't work that out: {e:#}. Try rephrasing"),
     }
 }
@@ -38,7 +46,7 @@ pub fn failure(handler: Option<&str>, e: &anyhow::Error) -> String {
 pub fn display(handler: Option<&str>, output: &str, result: &str) -> String {
     match handler {
         Some("math") => format!("{} = {result}", math::pretty(output)),
-        Some("weather") => result.to_string(),
+        Some("weather") | Some("facts") | Some("news") => result.to_string(),
         _ if output.trim() == result => result.to_string(),
         _ => format!("{} = {result}", output.trim()),
     }

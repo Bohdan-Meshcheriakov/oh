@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow};
 use oh_engine::config::Config;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 pub const NONE: &str = "none";
@@ -9,7 +10,10 @@ pub const NONE: &str = "none";
 pub struct Route {
     pub choice: String,
     pub prob: f64,
+    pub probs: BTreeMap<String, f64>,
 }
+
+const INSTRUCTIONS: &str = "Which single local service can fully answer this user request on its own";
 
 #[derive(Debug)]
 pub struct JevError {
@@ -51,6 +55,10 @@ impl Jev {
         let model = std::env::var("JEV_MODEL").unwrap_or_else(|_| "jev-latest".to_string());
         let client = reqwest::Client::builder().timeout(timeout).build()?;
         Ok(Self { timeout, client, base, key, model })
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
     }
 
     pub async fn route(&self, config: &Config, text: &str) -> Result<Route> {
@@ -135,7 +143,7 @@ impl Jev {
     }
 }
 
-pub fn request(config: &Config, text: &str, model: &str) -> Value {
+fn criteria(config: &Config) -> serde_json::Map<String, Value> {
     let mut criteria = serde_json::Map::new();
     for s in &config.services {
         criteria.insert(s.name.clone(), Value::String(s.description.clone()));
@@ -144,14 +152,28 @@ pub fn request(config: &Config, text: &str, model: &str) -> Value {
         NONE.to_string(),
         Value::String("None of these: needs a general assistant, coding help, explanation or anything else".into()),
     );
+    criteria
+}
+
+pub fn services_snapshot(config: &Config) -> (String, Value) {
+    let snap = json!({ "instructions": INSTRUCTIONS, "criteria": criteria(config) });
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in snap.to_string().bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    (format!("{h:016x}"), snap)
+}
+
+pub fn request(config: &Config, text: &str, model: &str) -> Value {
     json!({
         "state": text,
         "model": model,
         "questions": {
             "service": {
                 "type": "choice",
-                "instructions": "Which single local service can fully answer this user request on its own",
-                "criteria": criteria,
+                "instructions": INSTRUCTIONS,
+                "criteria": criteria(config),
             }
         }
     })
@@ -173,7 +195,12 @@ pub fn parse(v: &Value) -> Result<Route> {
         .and_then(Value::as_f64)
         .or_else(|| a.get("confidence").and_then(Value::as_f64))
         .unwrap_or(0.0);
-    Ok(Route { choice, prob })
+    let probs = a
+        .get("probabilities")
+        .and_then(Value::as_object)
+        .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect())
+        .unwrap_or_default();
+    Ok(Route { choice, prob, probs })
 }
 
 #[cfg(test)]
@@ -186,6 +213,18 @@ mod tests {
         let r = parse(&v).unwrap();
         assert_eq!(r.choice, "math");
         assert!((r.prob - 0.93).abs() < 1e-9);
+        assert_eq!(r.probs.len(), 2);
+        assert!((r.probs["none"] - 0.07).abs() < 1e-9);
+    }
+
+    #[test]
+    fn snapshot_hash_tracks_service_descriptions() {
+        let mut cfg = Config::load().unwrap();
+        let (a, snap) = services_snapshot(&cfg);
+        assert_eq!(a, services_snapshot(&cfg).0);
+        assert!(snap["criteria"].get(NONE).is_some());
+        cfg.services[0].description.push('!');
+        assert_ne!(a, services_snapshot(&cfg).0);
     }
 
     #[test]

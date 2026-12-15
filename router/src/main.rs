@@ -87,6 +87,11 @@ enum Cmd {
         #[arg(long, help = "Forget the saved location; oh asks again on the next weather question")]
         forget: bool,
     },
+    #[command(about = "Local Wikipedia data for facts: status, or build it from a leads file")]
+    Facts {
+        #[arg(long, help = "Build the index from a leads.jsonl(.zst) file")]
+        build: Option<std::path::PathBuf>,
+    },
     #[command(about = "Check setup: key, services, models, background process")]
     Doctor,
     #[command(about = "Show recent calls from the local log")]
@@ -143,6 +148,7 @@ async fn dispatch(cmd: Cmd) -> Result<ExitCode> {
         Cmd::Serve => serve().await,
         Cmd::Services => services(),
         Cmd::Doctor => doctor().await,
+        Cmd::Facts { build } => facts(build),
         Cmd::Here { city, forget } => here::run(city, forget).await.map(|_| ExitCode::SUCCESS),
         Cmd::No { correct } => no(&correct.join(" ")),
         Cmd::Share { all, dry_run } => share::run(all, dry_run).await,
@@ -168,12 +174,20 @@ async fn route_and_solve(
     trace: &mut log::Trace,
 ) -> Result<Outcome> {
     let (name, prob) = match service {
-        Some(s) => (s, 1.0),
+        Some(s) => {
+            trace.routed = Some("direct".into());
+            (s, 1.0)
+        }
         None => {
+            let jev = Jev::from_env(opts.jev_timeout)?;
+            trace.routed = Some("jev".into());
+            trace.jev_model = Some(jev.model().to_string());
+            trace.services = Some(history::services_seen(config));
             let start = std::time::Instant::now();
-            let r = Jev::from_env(opts.jev_timeout)?.route_retry(config, text, opts.jev_attempts, &|_| {}).await;
+            let r = jev.route_retry(config, text, opts.jev_attempts, &|_| {}).await;
             trace.jev_ms = Some(start.elapsed().as_millis() as u64);
             let r = r?;
+            trace.probs = Some(r.probs).filter(|p| !p.is_empty());
             (r.choice, r.prob)
         }
     };
@@ -345,6 +359,25 @@ fn services() -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn facts_status() -> String {
+    use oh_engine::handlers::facts;
+    match facts::status() {
+        Some((n, size)) => format!("{n} Wikipedia articles ({}) in {}", mb(size), facts::dir().display()),
+        None => "downloads on first facts question".into(),
+    }
+}
+
+fn facts(build: Option<std::path::PathBuf>) -> Result<ExitCode> {
+    if let Some(p) = build {
+        let start = std::time::Instant::now();
+        ui::note(&format!("Building the facts index from {}", p.display()));
+        let n = oh_engine::handlers::facts::build_from(&p)?;
+        ui::ok(&format!("{n} articles indexed in {:.1}s", start.elapsed().as_secs_f64()));
+    }
+    ui::ok(&format!("Facts: {}", facts_status()));
+    Ok(ExitCode::SUCCESS)
+}
+
 fn mb(bytes: u64) -> String {
     format!("{:.0} MB", bytes as f64 / 1_048_576.0)
 }
@@ -386,6 +419,9 @@ async fn doctor() -> Result<ExitCode> {
     };
     rows.push((true, "Background".into(), daemon));
     rows.push((true, "Location".into(), here::describe(&oh_engine::geo::home())));
+    if config.as_ref().is_ok_and(|c| c.services.iter().any(|s| !s.planned && s.handler.as_deref() == Some("facts"))) {
+        rows.push((true, "Facts data".into(), facts_status()));
+    }
     if let Some(p) = oh_engine::config::env_file() {
         rows.push((true, "Settings".into(), p.display().to_string()));
     }

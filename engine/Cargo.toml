@@ -30,6 +30,8 @@ rust_decimal = { version = "1", features = ["maths"] }
 regex = "1"
 dotenvy = "0.15"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+tantivy = "0.27.0"
+zstd = "0.14.5"
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 candle-core = { version = "0.11", features = ["metal"] }

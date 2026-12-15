@@ -14,7 +14,7 @@ salary 4200 minus tax 18%	math
 refactor the auth module to use the new jwt helper	none
 why does my go test hang on ci	none
 write a bash script that backs up postgres nightly	none
-what is the capital of australia	none
+what is the capital of australia	facts
 explain how a kalman filter works	none
 fix the typo in README line 12	none
 summarize this file	none
@@ -47,7 +47,7 @@ write a python function that adds two numbers	none
 why does my rust build fail with E0382	none
 explain the difference between TCP and UDP	none
 summarize this article for me	none
-what is the capital of australia	none
+what is the capital of australia	facts
 fix the failing test in auth.rs	none
 will it rain tomorrow	weather
 weather in Lviv this weekend	weather
@@ -57,3 +57,34 @@ what's the forecast for Paris on friday	weather
 is it going to snow tonight	weather
 write a react component that shows the weather	none
 what was the hottest summer on record	none
+capital of canada	facts
+who was ada lovelace	facts
+bro who is linus torvalds	facts
+when was the eiffel tower built	facts
+how tall is mount everest	facts
+population of brazil	facts
+who wrote war and peace	facts
+when was einstein born	facts
+what currency does japan use	facts
+where is timbuktu	facts
+what is a quasar	facts
+who founded spacex	facts
+when did the berlin wall fall	facts
+what language do they speak in brazil	facts
+how much is bitcoin right now	none
+who won the game last night	none
+latest news about openai	news
+who is my manager	none
+what is the time complexity of this function	none
+explain how transformers attention works in detail	none
+which is better, rust or go, for a cli	none
+what does this error mean: borrow of moved value	none
+news	news
+what's the news today	news
+world news	news
+local news pls	news
+what's happening in poland	news
+any updates on the ukraine war	news
+latest on nvidia	news
+explain why the stock market fell yesterday	none
+summarize this news article for me	none

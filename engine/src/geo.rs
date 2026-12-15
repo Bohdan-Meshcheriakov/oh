@@ -179,6 +179,12 @@ impl Index {
         hits.into_iter().map(|i| &self.places[i]).collect()
     }
 
+    pub fn country_code(&self, name: &str) -> Option<String> {
+        let n = fold(name);
+        let n = n.strip_prefix("the ").unwrap_or(&n);
+        self.places.iter().find(|p| fold(&p.country) == n).map(|p| p.cc.clone())
+    }
+
     pub fn biggest_in_tz(&self, tz: &str) -> Option<&Place> {
         self.places.iter().filter(|p| p.tz == tz).max_by_key(|p| p.pop)
     }

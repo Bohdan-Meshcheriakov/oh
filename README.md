@@ -28,7 +28,7 @@ Rough numbers from an M1 MacBook, Claude Code with the hook:
 | cost | Jev routing call | one full model request |
 | arithmetic | exact decimals | usually right, not guaranteed |
 
-Every prompt oh answers is one assistant request less. Today that is math and weather; each new service (units, currency, dates, time zones, ...) takes another class of small prompts off the assistant, so the saving grows with every service added. A local router would also remove the ~1 s routing call.
+Every prompt oh answers is one assistant request less. Today that is math, weather, facts and news; each new service (units, currency, dates, time zones, ...) takes another class of small prompts off the assistant, so the saving grows with every service added. A local router would also remove the ~1 s routing call.
 
 ## How it works
 
@@ -103,6 +103,24 @@ Your location is asked once, on your first weather question in a terminal, or an
 
 Forecasts come from [Open-Meteo](https://open-meteo.com/) (no key) and are kept 12 hours per place (`OH_WEATHER_TTL_H`), so most answers are instant; an older forecast is still used while a fresh one downloads in the background. Units are °F/mph/inch when your saved location is in the US, otherwise °C/km/h/mm.
 
+## Facts
+
+Short encyclopedia facts about well-known people, places, things and events (`capital of australia`, `who was ada lovelace`, `when was the eiffel tower built`, `who is the ceo of nvidia`). oh never writes a fact itself: it finds the article and quotes it, with the source.
+
+- Exact fields (capital, population, currency, leaders, official language, birth and death, founding, author, dates, location) come from [Wikidata](https://www.wikidata.org/); everything else is the matching sentence from the start of the [Wikipedia](https://en.wikipedia.org/) article.
+- Answers come from a local index of ~200k articles: countries, capitals, elements, landmarks, leaders and other reference topics, plus the articles read most steadily over the last 12 months (trends and news are left out). It downloads once on the first facts question (~70 MB, `oh facts` shows it) and is built into `~/.cache/oh/facts/` in a few seconds; until then answers come from the Wikipedia API.
+- Not in the index: oh asks the Wikipedia and Wikidata APIs (~2 s), and keeps the answer 30 days.
+
+Text from Wikipedia is [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), Wikidata is CC0.
+
+## News
+
+Headlines for the world, where you are, a named place or a topic (`news`, `world news`, `local news`, `what's happening in poland`, `latest on openai`): up to five, with source and age.
+
+- Local news uses your `oh here` city, in your country's language (`OH_NEWS_LANG=en` for English); without a saved city, the country of your time zone.
+- Sources: [Google News](https://news.google.com/) RSS; [Wikipedia "In the news"](https://en.wikipedia.org/wiki/Portal:Current_events) for world news and [GDELT](https://www.gdeltproject.org/) for topics when Google fails.
+- Headlines are kept 2 hours (`OH_NEWS_TTL_MIN`), topics 30 minutes; the background process fetches world and local news when it starts, and older headlines are shown while fresh ones download.
+
 ## Claude Code
 
 Answer matching prompts before they reach Claude. In `~/.claude/settings.json`:
@@ -131,13 +149,14 @@ Marks the last answer as wrong, optionally with the right expression, number or 
 
 ## Privacy and `oh share`
 
-oh sends your prompt to Jev for routing. Weather sends only coordinates of a city (to Open-Meteo), never your prompt; the city list is downloaded once from GeoNames, and your saved city is ranked by Jev when you set it. Your history never leaves your machine unless you run `oh share`:
+oh sends your prompt to Jev for routing. Weather sends only coordinates of a city (to Open-Meteo), never your prompt; facts send only the topic (`Eiffel Tower`) to Wikipedia and Wikidata, and only when it is not in the local index; news sends your city name or the topic (`openai`) to Google News; the city list is downloaded once from GeoNames, and your saved city is ranked by Jev when you set it. Your history never leaves your machine unless you run `oh share`:
 
 - it shows exactly what would be sent: the prompts you marked with `oh no`, what oh answered and your corrections, with emails, links, phone numbers and key-like strings removed
 - it says where it goes and what for: training better oh models
 - nothing is sent until you type `yes`
 - each example is sent at most once
-- `oh share --dry-run` only shows; `--all` also offers answers you didn't mark
+- it includes every routing decision Jev made (your prompt, the service it picked and its confidence for each service, and the service list it chose from), also for prompts oh didn't answer: data for a future local router
+- `oh share --dry-run` only shows; `--all` also offers answers to `oh -s` calls
 
 ## Config
 
@@ -154,6 +173,10 @@ oh sends your prompt to Jev for routing. Weather sends only coordinates of a cit
 | `OH_SERVICES`                                                |                              | custom `services.toml`                                    |
 | `OH_SHARE_URL`                                               |                              | where `oh share` sends                                    |
 | `OH_WEATHER_TTL_H`                                           | `12`                         | hours a downloaded forecast counts as fresh               |
+| `OH_FACTS_URL`                                               | Hugging Face `oh-facts`      | where the facts index data downloads from (or `file://`)  |
+| `OH_FACTS_REST`                                              | `1`                          | `0`: facts only from the local index, no API calls        |
+| `OH_NEWS_TTL_MIN`                                            | `120`                        | minutes headlines count as fresh                          |
+| `OH_NEWS_LANG`                                               | `local`                      | language of local news (`en`, `de`, …)                    |
 | `OH_NO_COPY`, `OH_NO_ANIM`, `OH_NO_KEYRING`, `OH_NO_HISTORY` |                              | turn off clipboard, download animation, keychain, history |
 
 Settings can also live in `~/.config/oh/.env` (see `.env.example`). Key lookup order: `JEV_API_KEY`, keychain, env file. On macOS the key goes through `/usr/bin/security`, so upgrades never trigger Keychain prompts.
@@ -167,6 +190,17 @@ Logs: `~/.cache/oh/oh.log` (`oh logs`), daemon output `~/.cache/oh/serve.log`.
 A service is a `[[service]]` block in `services.toml`: a Rust handler alone (like `weather`, rules only), or a Hugging Face model (`org/name@revision`, revision = branch, tag or commit, default `main`; oh checks which commit it points to on every model load and downloads only files that changed when it moved, then deletes versions no longer used; offline it keeps the cached copy), a system prompt, a few examples, an output constraint (regex, Lark grammar or JSON schema) and an optional Rust handler (`engine/src/handlers/`). Copy the file to `~/.config/oh/services.toml` to add your own. Llama-architecture models with a ChatML template (SmolLM2, Llama) for now.
 
 `oh eval` checks routing on `router/eval/cases.tsv` (`prompt<TAB>service|none`): accuracy, confusions, consistency and a suggested `OH_MIN_PROB`.
+
+## Server
+
+`server/` is oh's web service (`oh-server`), today only the receiving end of `oh share`: `POST /v1/share` checks the payload (`share/`, shared with the CLI), redacts it again, and stores one JSON object per share in a GCS bucket (`OH_SHARE_BUCKET`, credentials from the GCE metadata server) or a local folder (`OH_SHARE_DIR`). No IP address is stored; the country comes from Cloudflare's `CF-IPCountry`. `OH_SHARE_PER_HOUR` (default 30) limits shares per address. `GET /healthz` for probes.
+
+```sh
+OH_SHARE_DIR=/tmp/shares cargo run -p oh-server
+OH_SHARE_URL=http://localhost:8080/v1/share oh share
+```
+
+`.github/workflows/server.yml` builds `server/Dockerfile` on pushes to `main` that touch it and pushes the image to the registry in the repository variables `OH_SERVER_IMAGE`, `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT` (keyless, workload identity).
 
 ## Develop
 

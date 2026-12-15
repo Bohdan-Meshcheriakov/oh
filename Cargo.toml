@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["router", "engine"]
+members = ["router", "engine", "share", "server"]
 
 [workspace.package]
 edition = "2024"
