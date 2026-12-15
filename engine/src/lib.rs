@@ -1,4 +1,5 @@
 pub mod config;
+pub mod geo;
 pub mod handlers;
 pub mod model;
 
@@ -162,14 +163,14 @@ impl Engine {
     pub fn solve(&self, svc: &Service, text: &str) -> Result<SolveResponse, SolveError> {
         let start = Instant::now();
         let handler = svc.handler.as_deref();
-        let fast = handlers::fast_path(handler, text).filter(|o| handlers::finish(handler, o).is_ok());
+        let fast = handlers::fast_path(handler, text).filter(|o| handlers::usable(handler, o));
         let (output, via) = match fast {
             Some(o) => (o, "rule"),
             None => {
                 let id = svc
                     .model
                     .as_deref()
-                    .ok_or_else(|| SolveError::Failed(format!("service {} has no model", svc.name)))?;
+                    .ok_or_else(|| SolveError::Failed("Couldn't read that. Try rephrasing".into()))?;
                 let m = self.model(id)?;
                 let prompt = model::chatml(svc.system.as_deref(), &svc.examples, text);
                 let out = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -180,8 +181,8 @@ impl Engine {
                 (out, "model")
             }
         };
-        let result = handlers::finish(handler, &output)
-            .map_err(|e| SolveError::Failed(format!("Couldn't work that out: {e:#}. Try rephrasing")))?;
+        let result =
+            handlers::finish(handler, &output).map_err(|e| SolveError::Failed(handlers::failure(handler, &e)))?;
         let display = handlers::display(handler, &output, &result);
         Ok(SolveResponse {
             service: svc.name.clone(),
@@ -308,6 +309,9 @@ pub async fn serve(addr: &str, config: Config) -> Result<()> {
     eprintln!("oh: serving on http://{addr}");
     let w = engine.clone();
     tokio::task::spawn_blocking(move || w.warm());
+    if engine.config.services.iter().any(|s| !s.planned && s.handler.as_deref() == Some("weather")) {
+        tokio::task::spawn_blocking(handlers::weather::prefetch_home);
+    }
     if let Some(limit) = idle_limit() {
         let e = engine.clone();
         tokio::spawn(async move {

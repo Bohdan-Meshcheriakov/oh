@@ -22,3 +22,9 @@ MULOP: "*" | "/"
 FUNC: "sqrt" | "cbrt" | "abs" | "round" | "floor" | "ceil" | "min" | "max" | "mod" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "log" | "ln" | "exp"
 NUM: /[0-9]+(\.[0-9]+)?/
 '''
+
+[[service]]
+name = "weather"
+summary = "Weather now, today, tomorrow, this week: \"will it rain tomorrow\", weather in Lviv"
+description = "Weather forecast or current conditions: temperature, rain, snow, wind, whether to take an umbrella or a jacket, for now, today, tonight, tomorrow, a weekday, the weekend or the coming week, at the user's own location or in a named city. Not climate statistics, past weather, weather news or code about weather"
+handler = "weather"

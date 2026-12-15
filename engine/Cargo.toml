@@ -29,6 +29,7 @@ toktrie_hf_tokenizers = "1.9"
 rust_decimal = { version = "1", features = ["maths"] }
 regex = "1"
 dotenvy = "0.15"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 candle-core = { version = "0.11", features = ["metal"] }

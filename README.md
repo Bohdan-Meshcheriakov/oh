@@ -11,6 +11,8 @@ Answer small everyday prompts locally, in milliseconds, without a chatbot. Routi
 30 × 40 × 52 ÷ 12 = 5200
 ❯ oh volume of a box 2m by 3m by 4m
 2 × 3 × 4 = 24
+❯ oh will it rain tomorrow
+Kyiv tomorrow, Wed 16 Dec: -4…0 °C, light snow, 28% chance (0.3 mm)
 ```
 
 You always see the expression, so a wrong reading is easy to spot. The result is copied to the clipboard.
@@ -26,7 +28,7 @@ Rough numbers from an M1 MacBook, Claude Code with the hook:
 | cost | Jev routing call | one full model request |
 | arithmetic | exact decimals | usually right, not guaranteed |
 
-Every prompt oh answers is one assistant request less. Today that is only math; each new service (units, currency, dates, time zones, ...) takes another class of small prompts off the assistant, so the saving grows with every service added. A local router would also remove the ~1 s routing call.
+Every prompt oh answers is one assistant request less. Today that is math and weather; each new service (units, currency, dates, time zones, ...) takes another class of small prompts off the assistant, so the saving grows with every service added. A local router would also remove the ~1 s routing call.
 
 ## How it works
 
@@ -83,6 +85,7 @@ oh -v "add 15 and 27 then double it"
 oh -s math "half of 30"
 oh -r "2^10"
 oh services
+oh here
 oh logs
 ```
 
@@ -91,6 +94,14 @@ oh logs
 ## Math
 
 Exact decimal arithmetic (`0.1 + 0.2 = 0.3`, 28 digits): `+ - * / ^ ( )`, `!`, `pi`, `sqrt cbrt abs round(x, digits) floor ceil min max mod sin cos tan asin acos atan log ln exp`, angles in degrees. Understands number words, `x`/`×`, decimal commas, percentages (`30% more than 5000`, `salary 4200 minus tax 18%`), rates (`100 euro at rate 1.08`), pay over time (`25/h per month`, assuming 40h weeks and 52/12 weeks a month), splitting (`120 and 45 split between 3`), geometry.
+
+## Weather
+
+Now, today, tonight, tomorrow, a weekday, the weekend or the week ahead, at your location or a named city (`will it rain tomorrow`, `weather in Lviv this weekend`, `kyiv weather`). Answers are short: temperatures, sky, chance and amount of rain or snow, strong wind.
+
+Your location is asked once, on your first weather question in a terminal, or any time with `oh here [city]`. oh finds the city in the [GeoNames](https://www.geonames.org/) list of cities over 15,000 people (any spelling or language: `Kyiv`, `Kiev`, `Київ`; add a region or country to narrow it: `paris texas`), ranks the matches with Jev and you confirm one; `0` saves no location. Without one, weather still works for named places. `oh here --forget` clears it.
+
+Forecasts come from [Open-Meteo](https://open-meteo.com/) (no key) and are kept 12 hours per place (`OH_WEATHER_TTL_H`), so most answers are instant; an older forecast is still used while a fresh one downloads in the background. Units are °F/mph/inch when your saved location is in the US, otherwise °C/km/h/mm.
 
 ## Claude Code
 
@@ -120,7 +131,7 @@ Marks the last answer as wrong, optionally with the right expression, number or 
 
 ## Privacy and `oh share`
 
-oh sends your prompt to Jev for routing and nothing anywhere else. Your history never leaves your machine unless you run `oh share`:
+oh sends your prompt to Jev for routing. Weather sends only coordinates of a city (to Open-Meteo), never your prompt; the city list is downloaded once from GeoNames, and your saved city is ranked by Jev when you set it. Your history never leaves your machine unless you run `oh share`:
 
 - it shows exactly what would be sent: the prompts you marked with `oh no`, what oh answered and your corrections, with emails, links, phone numbers and key-like strings removed
 - it says where it goes and what for: training better oh models
@@ -142,15 +153,18 @@ oh sends your prompt to Jev for routing and nothing anywhere else. Your history 
 | `OH_IDLE_MIN`                                                | `15`                         | daemon exits after idle minutes (`0` = never)             |
 | `OH_SERVICES`                                                |                              | custom `services.toml`                                    |
 | `OH_SHARE_URL`                                               |                              | where `oh share` sends                                    |
+| `OH_WEATHER_TTL_H`                                           | `12`                         | hours a downloaded forecast counts as fresh               |
 | `OH_NO_COPY`, `OH_NO_ANIM`, `OH_NO_KEYRING`, `OH_NO_HISTORY` |                              | turn off clipboard, download animation, keychain, history |
 
 Settings can also live in `~/.config/oh/.env` (see `.env.example`). Key lookup order: `JEV_API_KEY`, keychain, env file. On macOS the key goes through `/usr/bin/security`, so upgrades never trigger Keychain prompts.
+
+Location: `~/.config/oh/location.json` (`oh here`). City list and forecasts: `~/.cache/oh/geo/`, `~/.cache/oh/weather/`.
 
 Logs: `~/.cache/oh/oh.log` (`oh logs`), daemon output `~/.cache/oh/serve.log`.
 
 ## Services
 
-A service is a `[[service]]` block in `services.toml`: a Hugging Face model (`org/name@revision`, revision = branch, tag or commit, default `main`; oh checks which commit it points to on every model load and downloads only files that changed when it moved, then deletes versions no longer used; offline it keeps the cached copy), a system prompt, a few examples, an output constraint (regex, Lark grammar or JSON schema) and an optional Rust handler (`engine/src/handlers/`). Copy the file to `~/.config/oh/services.toml` to add your own. Llama-architecture models with a ChatML template (SmolLM2, Llama) for now.
+A service is a `[[service]]` block in `services.toml`: a Rust handler alone (like `weather`, rules only), or a Hugging Face model (`org/name@revision`, revision = branch, tag or commit, default `main`; oh checks which commit it points to on every model load and downloads only files that changed when it moved, then deletes versions no longer used; offline it keeps the cached copy), a system prompt, a few examples, an output constraint (regex, Lark grammar or JSON schema) and an optional Rust handler (`engine/src/handlers/`). Copy the file to `~/.config/oh/services.toml` to add your own. Llama-architecture models with a ChatML template (SmolLM2, Llama) for now.
 
 `oh eval` checks routing on `router/eval/cases.tsv` (`prompt<TAB>service|none`): accuracy, confusions, consistency and a suggested `OH_MIN_PROB`.
 
@@ -167,4 +181,4 @@ Release: bump `version` in `Cargo.toml`, commit, then `git tag v0.x.y && git pus
 
 ## License
 
-Apache-2.0
+Apache-2.0. City data: [GeoNames](https://www.geonames.org/) (CC BY 4.0). Weather data: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0).

@@ -49,3 +49,11 @@ explain the difference between TCP and UDP	none
 summarize this article for me	none
 what is the capital of australia	none
 fix the failing test in auth.rs	none
+will it rain tomorrow	weather
+weather in Lviv this weekend	weather
+how cold is it outside	weather
+do I need an umbrella today	weather
+what's the forecast for Paris on friday	weather
+is it going to snow tonight	weather
+write a react component that shows the weather	none
+what was the hottest summer on record	none

@@ -1,6 +1,7 @@
 mod anim;
 mod daemon;
 mod eval;
+mod here;
 mod history;
 mod jev;
 mod log;
@@ -80,6 +81,12 @@ enum Cmd {
         #[arg(long, help = "Only show what would be sent")]
         dry_run: bool,
     },
+    #[command(about = "Set, change or forget your location for weather: oh here [city]")]
+    Here {
+        city: Vec<String>,
+        #[arg(long, help = "Forget the saved location; oh asks again on the next weather question")]
+        forget: bool,
+    },
     #[command(about = "Check setup: key, services, models, background process")]
     Doctor,
     #[command(about = "Show recent calls from the local log")]
@@ -136,6 +143,7 @@ async fn dispatch(cmd: Cmd) -> Result<ExitCode> {
         Cmd::Serve => serve().await,
         Cmd::Services => services(),
         Cmd::Doctor => doctor().await,
+        Cmd::Here { city, forget } => here::run(city, forget).await.map(|_| ExitCode::SUCCESS),
         Cmd::No { correct } => no(&correct.join(" ")),
         Cmd::Share { all, dry_run } => share::run(all, dry_run).await,
         Cmd::Login { stdin, no_verify } => login(stdin, no_verify).await,
@@ -180,6 +188,14 @@ async fn route_and_solve(
     if svc.planned {
         return Ok(Outcome::Planned(name));
     }
+    if opts.interactive
+        && svc.handler.as_deref() == Some("weather")
+        && oh_engine::geo::home().is_none()
+        && oh_engine::handlers::weather::needs_home(text)
+    {
+        ui::note("First weather question: where should oh look?");
+        here::pick(String::new()).await?;
+    }
     let client = reqwest::Client::new();
     let r = daemon::solve(&client, &name, text, opts.solve_timeout).await?;
     trace.service_ms = Some(r.ms as u64);
@@ -199,6 +215,7 @@ fn outcome_label(o: &Result<Outcome>) -> &'static str {
 }
 
 struct Opts {
+    interactive: bool,
     jev_timeout: Duration,
     jev_attempts: usize,
     solve_timeout: Duration,
@@ -244,6 +261,7 @@ async fn ask(a: AskArgs) -> Result<ExitCode> {
     }
     let config = Config::load()?;
     let opts = Opts {
+        interactive: std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
         jev_timeout: jev_timeout(),
         jev_attempts: 3,
         solve_timeout: Duration::from_secs(600),
@@ -290,6 +308,7 @@ async fn hook(min_prob: f64) -> Result<ExitCode> {
     }
     let config = Config::load()?;
     let opts = Opts {
+        interactive: false,
         jev_timeout: Duration::from_secs(3),
         jev_attempts: 1,
         solve_timeout: Duration::from_secs(4),
@@ -366,6 +385,7 @@ async fn doctor() -> Result<ExitCode> {
         None => "not running (starts automatically when needed)".into(),
     };
     rows.push((true, "Background".into(), daemon));
+    rows.push((true, "Location".into(), here::describe(&oh_engine::geo::home())));
     if let Some(p) = oh_engine::config::env_file() {
         rows.push((true, "Settings".into(), p.display().to_string()));
     }

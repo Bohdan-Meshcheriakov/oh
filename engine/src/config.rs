@@ -46,8 +46,8 @@ impl Config {
             if s.name == "none" {
                 bail!("service name 'none' is reserved");
             }
-            if !s.planned && s.model.is_none() {
-                bail!("service {} needs a model or planned = true", s.name);
+            if !s.planned && s.model.is_none() && s.handler.is_none() {
+                bail!("service {} needs a model, a handler or planned = true", s.name);
             }
         }
         Ok(cfg)

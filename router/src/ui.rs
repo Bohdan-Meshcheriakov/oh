@@ -28,6 +28,10 @@ pub fn fail(msg: &str) {
     eprintln!("{} {msg}", paint("31", "✗", true));
 }
 
+pub fn dim(s: &str) -> String {
+    paint("2", s, true)
+}
+
 pub fn note(msg: &str) {
     eprintln!("{}", paint("2", msg, true));
 }

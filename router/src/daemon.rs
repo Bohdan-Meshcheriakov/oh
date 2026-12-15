@@ -96,6 +96,9 @@ async fn solve_once(client: &reqwest::Client, service: &str, text: &str, timeout
     if !status.is_success() {
         let v: serde_json::Value = resp.json().await.unwrap_or_default();
         let msg = v.get("error").and_then(|e| e.as_str()).unwrap_or(status.as_str()).to_string();
+        if status.as_u16() == 422 {
+            return Err(anyhow!(crate::ui::Friendly(msg)));
+        }
         bail!("{service}: {msg}");
     }
     Ok(resp.json().await?)

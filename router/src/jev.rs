@@ -73,12 +73,39 @@ impl Jev {
     }
 
     async fn route_once(&self, config: &Config, text: &str) -> Result<Route, JevError> {
-        let body = request(config, text, &self.model);
+        let v = self.call(&request(config, text, &self.model)).await?;
+        parse(&v).map_err(|e| JevError { retryable: false, msg: format!("{e:#}") })
+    }
+
+    pub async fn rank(&self, state: &str, instructions: &str, options: &[(String, String)]) -> Result<Vec<f64>> {
+        let criteria: serde_json::Map<String, Value> =
+            options.iter().map(|(k, d)| (k.clone(), Value::String(d.clone()))).collect();
+        let body = json!({
+            "state": state,
+            "model": self.model,
+            "questions": { "pick": { "type": "choice", "instructions": instructions, "criteria": criteria } }
+        });
+        let v = self.call(&body).await.map_err(|e| anyhow!(e))?;
+        let a = v.get("answers").and_then(|a| a.get("pick")).ok_or_else(|| anyhow!("jev: no answers.pick in {v}"))?;
+        let choice = a.get("choice").and_then(Value::as_str);
+        let probs = a.get("probabilities");
+        Ok(options
+            .iter()
+            .map(|(k, _)| {
+                probs
+                    .and_then(|p| p.get(k))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(if choice == Some(k.as_str()) && probs.is_none() { 1.0 } else { 0.0 })
+            })
+            .collect())
+    }
+
+    async fn call(&self, body: &Value) -> Result<Value, JevError> {
         let resp = self
             .client
             .post(format!("{}/systemone", self.base))
             .bearer_auth(&self.key)
-            .json(&body)
+            .json(body)
             .send()
             .await
             .map_err(|e| self.net_error(e))?;
@@ -86,7 +113,7 @@ impl Jev {
         let v: Value = resp.json().await.map_err(|e| self.net_error(e))?;
         let fail = |retryable: bool, msg: String| JevError { retryable, msg };
         match status.as_u16() {
-            200..=299 => parse(&v).map_err(|e| fail(false, format!("{e:#}"))),
+            200..=299 => Ok(v),
             401 | 403 => Err(fail(false, format!("Jev rejected the API key ({status}). Run `oh login` with a valid key"))),
             429 => Err(fail(true, "Jev rate limit hit (429), try again in a moment".into())),
             500..=599 => Err(fail(true, format!("Jev server error ({status}): {v}"))),
