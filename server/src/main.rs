@@ -153,7 +153,7 @@ mod tests {
         assert_eq!(v["items"], 1);
         let f = files(&dir);
         assert_eq!(f.len(), 1);
-        assert!(f[0].to_string_lossy().contains("shares/"));
+        assert!(f[0].starts_with(dir.join("shares")));
         let saved = std::fs::read_to_string(&f[0]).unwrap();
         assert!(saved.contains("[email] 2+2") && saved.contains("\"country\":\"UA\"") && saved.contains("\"abc\""));
         assert!(!saved.contains("1.2.3.4"));
