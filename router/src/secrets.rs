@@ -101,7 +101,7 @@ mod store {
 #[cfg(not(target_os = "macos"))]
 mod store {
     use super::{JEV_KEY, SERVICE};
-    use anyhow::Result;
+    use anyhow::{Result, anyhow};
 
     pub const PLACE: &str = "your system keyring";
 
