@@ -1,4 +1,4 @@
-use crate::{anim, daemon, here, ui};
+use crate::{anim, daemon, ui};
 use anyhow::{Result, anyhow, bail};
 use oh_engine::config::config_dir;
 use oh_engine::trace::human;
@@ -237,15 +237,10 @@ pub async fn pick() -> Result<Option<Choice>> {
     let private = found.len() + 1;
     eprintln!("  {private}  Private: oh's local model {}", ui::dim("(less capable, but nothing leaves your computer)"));
     loop {
-        let Some(line) = here::ask_line("Pick a number (Enter = 1): ")? else { return Ok(None) };
-        let n = if line.is_empty() { 1 } else {
-            match line.parse::<usize>() {
-                Ok(n) if (1..=private).contains(&n) => n,
-                _ => {
-                    ui::fail(&format!("Pick 1 to {private}."));
-                    continue;
-                }
-            }
+        let n = match ui::choose("Press a number: ", private, false, false)? {
+            ui::Picked::Num(n) => n,
+            ui::Picked::Default | ui::Picked::Text(_) => 1,
+            ui::Picked::Cancel => return Ok(None),
         };
         if n == private {
             return local();

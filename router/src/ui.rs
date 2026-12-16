@@ -36,6 +36,78 @@ pub fn note(msg: &str) {
     eprintln!("{}", paint("2", msg, true));
 }
 
+pub enum Picked {
+    Num(usize),
+    Default,
+    Text(String),
+    Cancel,
+}
+
+pub fn choose(prompt: &str, max: usize, zero: bool, text: bool) -> std::io::Result<Picked> {
+    use std::io::{BufRead, Write};
+    let mut err = std::io::stderr();
+    write!(err, "{prompt}")?;
+    err.flush()?;
+    if !std::io::stdin().is_terminal() {
+        let mut s = String::new();
+        if std::io::stdin().lock().read_line(&mut s)? == 0 {
+            return Ok(Picked::Cancel);
+        }
+        let s = s.trim();
+        return Ok(match s.parse::<usize>() {
+            _ if s.is_empty() => Picked::Default,
+            Ok(n) if (n >= 1 && n <= max) || (zero && n == 0) => Picked::Num(n),
+            _ if text => Picked::Text(s.to_string()),
+            _ => Picked::Default,
+        });
+    }
+    crossterm::terminal::enable_raw_mode()?;
+    let r = keys(&mut err, max, zero, text);
+    crossterm::terminal::disable_raw_mode()?;
+    let r = r?;
+    writeln!(err)?;
+    if matches!(r, Picked::Cancel) {
+        std::process::exit(130);
+    }
+    Ok(r)
+}
+
+fn keys(err: &mut std::io::Stderr, max: usize, zero: bool, text: bool) -> std::io::Result<Picked> {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
+    use std::io::Write;
+    let mut typed = String::new();
+    loop {
+        let Event::Key(k) = read()? else { continue };
+        if k.kind != KeyEventKind::Press {
+            continue;
+        }
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match k.code {
+            KeyCode::Char('c') | KeyCode::Char('d') if ctrl => return Ok(Picked::Cancel),
+            KeyCode::Esc => return Ok(Picked::Cancel),
+            KeyCode::Enter if typed.is_empty() => return Ok(Picked::Default),
+            KeyCode::Enter => return Ok(Picked::Text(typed.trim().to_string())),
+            KeyCode::Backspace if !typed.is_empty() => {
+                typed.pop();
+                write!(err, "\x08 \x08")?;
+            }
+            KeyCode::Char(c) if typed.is_empty() && c.is_ascii_digit() => {
+                let n = c.to_digit(10).unwrap_or(0) as usize;
+                if (n >= 1 && n <= max) || (zero && n == 0) {
+                    write!(err, "{c}")?;
+                    return Ok(Picked::Num(n));
+                }
+            }
+            KeyCode::Char(c) if text && !ctrl => {
+                typed.push(c);
+                write!(err, "{c}")?;
+            }
+            _ => {}
+        }
+        err.flush()?;
+    }
+}
+
 pub fn copy(text: &str) -> bool {
     std::io::stdout().is_terminal() && copy_always(text)
 }

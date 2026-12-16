@@ -79,17 +79,13 @@ pub async fn pick(initial: String) -> Result<Option<Home>> {
         }
         let ranked = rank(&query, tz.as_deref(), found).await;
         show(&ranked);
-        let Some(line) = ask_line("Number, another city, or Enter for 1: ")? else { return Ok(None) };
-        if line.is_empty() {
-            return save(ranked[0].0.clone()).await;
-        }
-        if line == "-" || line == "0" {
-            return decline();
-        }
-        match line.parse::<usize>() {
-            Ok(n) if (1..=ranked.len()).contains(&n) => return save(ranked[n - 1].0.clone()).await,
-            Ok(_) => ui::fail(&format!("Pick 0 to {}.", ranked.len())),
-            Err(_) => query = line,
+        match ui::choose("Press a number, or type another city: ", ranked.len(), true, true)? {
+            ui::Picked::Default => return save(ranked[0].0.clone()).await,
+            ui::Picked::Num(0) => return decline(),
+            ui::Picked::Num(n) => return save(ranked[n - 1].0.clone()).await,
+            ui::Picked::Text(t) if t == "-" => return decline(),
+            ui::Picked::Text(t) => query = t,
+            ui::Picked::Cancel => return Ok(None),
         }
     }
 }
