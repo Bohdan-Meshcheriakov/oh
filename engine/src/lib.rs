@@ -21,6 +21,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:7410";
 const LOAD_RETRY_AFTER: Duration = Duration::from_secs(10);
+pub const CHAT_MODEL: &str = "HuggingFaceTB/SmolLM2-360M-Instruct";
+pub const CHAT_SYSTEM: &str = "Answer the question in one or two short sentences. Plain text, no lists.";
+const CHAT_MAX_TOKENS: usize = 96;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SolveRequest {
@@ -224,6 +227,29 @@ impl Engine {
         })
     }
 
+    pub fn chat(&self, text: &str) -> Result<SolveResponse, SolveError> {
+        let start = Instant::now();
+        let m = self.model(CHAT_MODEL)?;
+        trace!("local model ready ({})", trace::human(start.elapsed()));
+        let t = Instant::now();
+        let prompt = model::chatml(Some(CHAT_SYSTEM), &[], text);
+        trace!("local model input:\n{}{}", prompt.prefix, prompt.suffix);
+        let out = std::panic::catch_unwind(AssertUnwindSafe(|| m.generate(&prompt, None, CHAT_MAX_TOKENS)))
+            .map_err(|p| SolveError::Failed(format!("model crashed: {}", panic_msg(p))))?
+            .map_err(|e| SolveError::Failed(format!("model could not answer: {e:#}")))?;
+        let out = out.trim().to_string();
+        trace!("local model {CHAT_MODEL} → {out:?} ({})", trace::human(t.elapsed()));
+        Ok(SolveResponse {
+            service: "chat".into(),
+            output: out.clone(),
+            result: out.clone(),
+            display: out,
+            via: "model".into(),
+            ms: start.elapsed().as_millis(),
+            trace: Vec::new(),
+        })
+    }
+
     fn fetch_all(&self) {
         let mut ids: Vec<&str> = Vec::new();
         for s in self.config.services.iter().filter(|s| !s.planned) {
@@ -343,11 +369,24 @@ async fn solve(
     if svc.planned {
         return Err(ApiError(StatusCode::CONFLICT, format!("service {name} is planned, not built yet"), Vec::new()));
     }
+    run(e, req, move |e, text| e.solve(&svc, text)).await
+}
+
+async fn chat(State(e): State<Arc<Engine>>, Json(req): Json<SolveRequest>) -> Result<Json<SolveResponse>, ApiError> {
+    e.touch();
+    run(e, req, |e, text| e.chat(text)).await
+}
+
+async fn run(
+    e: Arc<Engine>,
+    req: SolveRequest,
+    f: impl FnOnce(&Engine, &str) -> Result<SolveResponse, SolveError> + Send + 'static,
+) -> Result<Json<SolveResponse>, ApiError> {
     e.inflight.fetch_add(1, Ordering::Relaxed);
     let guard = Inflight(e.clone());
     let res = tokio::task::spawn_blocking(move || {
         trace::start(req.trace);
-        let r = e.solve(&svc, &req.text);
+        let r = f(&e, &req.text);
         let steps = trace::take();
         drop(guard);
         r.map(|mut r| {
@@ -371,6 +410,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/s/{name}", post(solve))
+        .route("/chat", post(chat))
         .route("/shutdown", post(shutdown))
         .with_state(engine)
 }

@@ -87,6 +87,7 @@ fn spawn() -> Result<()> {
 
 async fn solve_once(
     client: &reqwest::Client,
+    route: &str,
     service: &str,
     text: &str,
     timeout: Duration,
@@ -94,7 +95,7 @@ async fn solve_once(
     steps: &mut Vec<String>,
 ) -> Result<SolveResponse> {
     let resp = client
-        .post(format!("http://{}/s/{service}", addr()))
+        .post(format!("http://{}/{route}", addr()))
         .timeout(timeout)
         .json(&SolveRequest { text: text.to_string(), trace })
         .send()
@@ -124,11 +125,33 @@ pub async fn solve(
     trace: bool,
     steps: &mut Vec<String>,
 ) -> Result<SolveResponse> {
+    call(client, &format!("s/{service}"), service, text, timeout, trace, steps).await
+}
+
+pub async fn chat(
+    client: &reqwest::Client,
+    text: &str,
+    timeout: Duration,
+    trace: bool,
+    steps: &mut Vec<String>,
+) -> Result<SolveResponse> {
+    call(client, "chat", "local model", text, timeout, trace, steps).await
+}
+
+async fn call(
+    client: &reqwest::Client,
+    route: &str,
+    service: &str,
+    text: &str,
+    timeout: Duration,
+    trace: bool,
+    steps: &mut Vec<String>,
+) -> Result<SolveResponse> {
     ensure(client).await?;
-    match solve_once(client, service, text, timeout, trace, steps).await {
+    match solve_once(client, route, service, text, timeout, trace, steps).await {
         Err(e) if e.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_connect() || r.is_request()) => {
             ensure(client).await?;
-                    solve_once(client, service, text, timeout, trace, steps).await
+            solve_once(client, route, service, text, timeout, trace, steps).await
         }
         Err(e) if e.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_timeout()) => Err(anyhow!(
             "{service} did not answer within {}s (model still loading? see `oh logs`, {})",

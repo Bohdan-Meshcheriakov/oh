@@ -4,6 +4,7 @@ mod eval;
 mod here;
 mod history;
 mod jev;
+mod llm;
 mod log;
 mod secrets;
 mod share;
@@ -89,6 +90,11 @@ enum Cmd {
         #[arg(long, help = "Forget the saved location; oh asks again on the next weather question")]
         forget: bool,
     },
+    #[command(about = "Pick the AI that answers what oh can't: claude, codex, gemini, ollama, opencode or oh's local model")]
+    Llm {
+        #[arg(long, help = "Forget the choice; oh asks again on the next question it can't answer")]
+        forget: bool,
+    },
     #[command(about = "Local Wikipedia data for facts: status, or build it from a leads file")]
     Facts {
         #[arg(long, help = "Build the index from a leads.jsonl(.zst) file")]
@@ -152,6 +158,7 @@ async fn dispatch(cmd: Cmd) -> Result<ExitCode> {
         Cmd::Doctor => doctor().await,
         Cmd::Facts { build } => facts(build),
         Cmd::Here { city, forget } => here::run(city, forget).await.map(|_| ExitCode::SUCCESS),
+        Cmd::Llm { forget } => llm::run(forget).await.map(|_| ExitCode::SUCCESS),
         Cmd::No { correct } => no(&correct.join(" ")),
         Cmd::Share { all, dry_run } => share::run(all, dry_run).await,
         Cmd::Login { stdin, no_verify } => login(stdin, no_verify).await,
@@ -301,9 +308,18 @@ async fn ask(a: AskArgs) -> Result<ExitCode> {
         jev_attempts: 3,
         solve_timeout: Duration::from_secs(600),
     };
+    let started = std::time::Instant::now();
     let a = anim::Anim::start();
-    let (o, t) = traced("ask", &config, text, service, min_prob, &opts).await;
+    let (o, mut t) = traced("ask", &config, text, service, min_prob, &opts).await;
     a.finish().await;
+    if let Ok(Outcome::Planned(name)) = &o {
+        ui::note(&format!("That's a job for {name}, which isn't built yet."));
+    }
+    let other = match &o {
+        Ok(Outcome::NoMatch | Outcome::Planned(_)) => llm::answer(text, opts.interactive, trace, &mut t.steps).await,
+        _ => None,
+    };
+    t.total_ms = Some(started.elapsed().as_millis() as u64);
     if verbose {
         let route = match (&t.choice, t.prob, t.jev_ms) {
             (Some(c), Some(p), Some(ms)) => format!("routed to {c} (sure {:.0}%, {ms}ms)", p * 100.0),
@@ -325,14 +341,29 @@ async fn ask(a: AskArgs) -> Result<ExitCode> {
             ui::copy(&r.result);
             Ok(ExitCode::SUCCESS)
         }
-        Outcome::Planned(name) => {
-            ui::fail(&format!("That's a job for {name}, which isn't built yet. Coming soon."));
-            Ok(ExitCode::from(NO_MATCH))
-        }
-        Outcome::NoMatch => {
-            ui::fail("Not something oh can answer. Ask your assistant instead.");
-            Ok(ExitCode::from(NO_MATCH))
-        }
+        Outcome::Planned(_) | Outcome::NoMatch => match other {
+            Some(Ok(a)) => {
+                println!("{}", a.text);
+                if !result_only {
+                    if a.grounded {
+                        ui::note(&format!("  answered by {}", a.by));
+                    } else {
+                        ui::note("  answered privately by oh's local model, double-check important facts");
+                    }
+                }
+                ui::copy(&a.text);
+                Ok(ExitCode::SUCCESS)
+            }
+            Some(Err(e)) => {
+                ui::fail(&format!("Not something oh can answer, and the fallback failed: {e:#}"));
+                ui::note("  change the fallback: oh llm");
+                Ok(ExitCode::from(NO_MATCH))
+            }
+            None => {
+                ui::fail("Not something oh can answer. Ask your assistant, or pick one for oh to ask: oh llm");
+                Ok(ExitCode::from(NO_MATCH))
+            }
+        },
     }
 }
 
@@ -375,6 +406,9 @@ fn print_trace(t: &log::Trace) {
 }
 
 async fn hook(min_prob: f64) -> Result<ExitCode> {
+    if std::env::var_os("OH_NO_HOOK").is_some() {
+        return Ok(ExitCode::SUCCESS);
+    }
     let mut raw = String::new();
     std::io::stdin().read_to_string(&mut raw)?;
     let v: serde_json::Value = serde_json::from_str(&raw)?;
@@ -482,6 +516,7 @@ async fn doctor() -> Result<ExitCode> {
     };
     rows.push((true, "Background".into(), daemon));
     rows.push((true, "Location".into(), here::describe(&oh_engine::geo::home())));
+    rows.push((true, "Fallback".into(), llm::describe()));
     if config.as_ref().is_ok_and(|c| c.services.iter().any(|s| !s.planned && s.handler.as_deref() == Some("facts"))) {
         rows.push((true, "Facts data".into(), facts_status()));
     }

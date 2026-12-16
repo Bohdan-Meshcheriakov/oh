@@ -8,7 +8,7 @@ use std::time::Duration;
 
 const SHOW: usize = 8;
 
-fn ask_line(q: &str) -> Result<Option<String>> {
+pub fn ask_line(q: &str) -> Result<Option<String>> {
     eprint!("{q}");
     std::io::stderr().flush()?;
     let mut s = String::new();

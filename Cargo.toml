@@ -14,7 +14,7 @@ description = "Answer small everyday prompts with tiny local models: routed by J
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "process", "time"] }
 
 [profile.dist]
 inherits = "release"

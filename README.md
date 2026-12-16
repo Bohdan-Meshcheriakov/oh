@@ -86,10 +86,11 @@ oh -s math "half of 30"
 oh -r "2^10"
 oh services
 oh here
+oh llm
 oh logs
 ```
 
-`-v` shows routing and timing, `-s` skips routing, `-r` prints only the result (for scripts). Exit codes: `0` answered, `3` not something oh answers, `1` error.
+`-v` shows routing and timing, `--trace` shows which parts fired and how long each took, `-s` skips routing, `-r` prints only the result (for scripts). Exit codes: `0` answered, `3` not something oh answers, `1` error.
 
 ## Math
 
@@ -120,6 +121,10 @@ Headlines for the world, where you are, a named place or a topic (`news`, `world
 - Local news uses your `oh here` city, in your country's language (`OH_NEWS_LANG=en` for English); without a saved city, the country of your time zone.
 - Sources: [Google News](https://news.google.com/) RSS; [Wikipedia "In the news"](https://en.wikipedia.org/wiki/Portal:Current_events) for world news and [GDELT](https://www.gdeltproject.org/) for topics when Google fails.
 - Headlines are kept 2 hours (`OH_NEWS_TTL_MIN`), topics 30 minutes; the background process fetches world and local news when it starts, and older headlines are shown while fresh ones download.
+
+## When oh can't answer
+
+The first time a question isn't for any service, oh lists the AI agents it finds (Claude Code, Codex, Gemini CLI, Ollama, opencode) and asks which one to fall back to. oh checks that the tool works, saves the choice and from then on hands such questions to it with the smallest, fastest model and a "one or two sentences" instruction. The last option, also used when no agent is found, is oh's private local model (SmolLM2-360M-Instruct): less capable and answering from memory rather than sources, but nothing leaves your computer. Change with `oh llm`, clear with `oh llm --forget`. The saved command is plain JSON in `~/.config/oh/llm.json` (`{prompt}` is the question), so any other CLI works too. Scripts use it only once a choice is saved; the Claude Code hook never does (Claude answers there).
 
 ## Claude Code
 
@@ -182,7 +187,7 @@ oh sends your prompt to Jev for routing. Weather sends only coordinates of a cit
 
 Settings can also live in `~/.config/oh/.env` (see `.env.example`). Key lookup order: `JEV_API_KEY`, keychain, env file. On macOS the key goes through `/usr/bin/security`, so upgrades never trigger Keychain prompts.
 
-Location: `~/.config/oh/location.json` (`oh here`). City list and forecasts: `~/.cache/oh/geo/`, `~/.cache/oh/weather/`.
+Location: `~/.config/oh/location.json` (`oh here`). Fallback AI: `~/.config/oh/llm.json` (`oh llm`). City list and forecasts: `~/.cache/oh/geo/`, `~/.cache/oh/weather/`.
 
 Logs: `~/.cache/oh/oh.log` (`oh logs`), daemon output `~/.cache/oh/serve.log`.
 
