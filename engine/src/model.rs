@@ -162,6 +162,10 @@ fn device() -> Device {
     Device::Cpu
 }
 
+pub fn fetch(id: &str, progress: &dyn Fn(String)) -> Result<()> {
+    resolve(id, progress).map(|_| ())
+}
+
 pub fn cached_bytes(id: &str) -> Option<u64> {
     let local = Path::new(id);
     let dir = if local.is_dir() {

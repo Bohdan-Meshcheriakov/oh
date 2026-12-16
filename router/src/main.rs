@@ -48,6 +48,8 @@ struct AskArgs {
     verbose: bool,
     #[arg(short, long, help = "Print only the result (for scripts)")]
     result_only: bool,
+    #[arg(long, help = "Debug: after the result, print which components fired and decided")]
+    trace: bool,
 }
 
 #[derive(Subcommand)]
@@ -211,7 +213,7 @@ async fn route_and_solve(
         here::pick(String::new()).await?;
     }
     let client = reqwest::Client::new();
-    let r = daemon::solve(&client, &name, text, opts.solve_timeout).await?;
+    let r = daemon::solve(&client, &name, text, opts.solve_timeout, opts.trace, &mut trace.steps).await?;
     trace.service_ms = Some(r.ms as u64);
     trace.via = Some(r.via.clone());
     trace.output = Some(r.output.clone());
@@ -229,6 +231,7 @@ fn outcome_label(o: &Result<Outcome>) -> &'static str {
 }
 
 struct Opts {
+    trace: bool,
     interactive: bool,
     jev_timeout: Duration,
     jev_attempts: usize,
@@ -244,7 +247,9 @@ async fn traced(
     opts: &Opts,
 ) -> (Result<Outcome>, log::Trace) {
     let mut t = log::Trace::new(cmd, text);
+    let started = std::time::Instant::now();
     let o = route_and_solve(config, text, service, min_prob, opts, &mut t).await;
+    t.total_ms = Some(started.elapsed().as_millis() as u64);
     t.outcome = outcome_label(&o).to_string();
     if let Err(e) = &o {
         t.error = Some(format!("{e:#}"));
@@ -260,7 +265,22 @@ fn jev_timeout() -> Duration {
 }
 
 async fn ask(a: AskArgs) -> Result<ExitCode> {
-    let AskArgs { text, prompt, service, min_prob, verbose, result_only } = a;
+    let AskArgs { mut text, prompt, service, min_prob, mut verbose, mut result_only, mut trace } = a;
+    text.retain(|w| match w.as_str() {
+        "--trace" => {
+            trace = true;
+            false
+        }
+        "--verbose" => {
+            verbose = true;
+            false
+        }
+        "--result-only" => {
+            result_only = true;
+            false
+        }
+        _ => true,
+    });
     let mut text = match prompt {
         Some(p) => [p].into_iter().chain(text).collect::<Vec<_>>().join(" "),
         None => text.join(" "),
@@ -275,6 +295,7 @@ async fn ask(a: AskArgs) -> Result<ExitCode> {
     }
     let config = Config::load()?;
     let opts = Opts {
+        trace,
         interactive: std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
         jev_timeout: jev_timeout(),
         jev_attempts: 3,
@@ -295,6 +316,9 @@ async fn ask(a: AskArgs) -> Result<ExitCode> {
         };
         ui::note(&format!("{route}{svc}"));
     }
+    if trace {
+        print_trace(&t);
+    }
     match o? {
         Outcome::Answer(r) => {
             println!("{}", if result_only { &r.result } else { &r.display });
@@ -312,6 +336,44 @@ async fn ask(a: AskArgs) -> Result<ExitCode> {
     }
 }
 
+fn print_trace(t: &log::Trace) {
+    let mut lines = Vec::new();
+    match (&t.routed, &t.choice) {
+        (Some(r), Some(c)) if r == "jev" => {
+            let ms = t.jev_ms.map(|m| format!(", {}", oh_engine::trace::human(Duration::from_millis(m)))).unwrap_or_default();
+            lines.push(format!("jev {} → {c} ({:.0}%{ms})", t.jev_model.as_deref().unwrap_or("?"), t.prob.unwrap_or(0.0) * 100.0));
+            if let Some(p) = &t.probs {
+                let mut v: Vec<_> = p.iter().collect();
+                v.sort_by(|a, b| b.1.total_cmp(a.1));
+                let top: Vec<String> = v.iter().take(4).map(|(k, p)| format!("{k} {:.0}%", *p * 100.0)).collect();
+                lines.push(format!("jev scores: {}", top.join(", ")));
+            }
+        }
+        (_, Some(c)) => lines.push(format!("sent to {c} directly")),
+        _ => {}
+    }
+    lines.extend(t.steps.iter().cloned());
+    if let Some(ms) = t.service_ms {
+        lines.push(format!("service total {}", oh_engine::trace::human(Duration::from_millis(ms))));
+    }
+    if let Some(total) = t.total_ms {
+        lines.push(format!("oh total {}", oh_engine::trace::human(Duration::from_millis(total))));
+    }
+    if let Some(e) = &t.error {
+        lines.push(format!("error: {e}"));
+    }
+    eprintln!("{}", ui::dim("── trace"));
+    for l in lines {
+        let mut it = l.lines();
+        if let Some(first) = it.next() {
+            eprintln!("{}", ui::dim(&format!("  {first}")));
+        }
+        for rest in it {
+            eprintln!("{}", ui::dim(&format!("  │ {rest}")));
+        }
+    }
+}
+
 async fn hook(min_prob: f64) -> Result<ExitCode> {
     let mut raw = String::new();
     std::io::stdin().read_to_string(&mut raw)?;
@@ -322,6 +384,7 @@ async fn hook(min_prob: f64) -> Result<ExitCode> {
     }
     let config = Config::load()?;
     let opts = Opts {
+        trace: false,
         interactive: false,
         jev_timeout: Duration::from_secs(3),
         jev_attempts: 1,

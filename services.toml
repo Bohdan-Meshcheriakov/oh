@@ -34,15 +34,17 @@ name = "facts"
 summary = "Encyclopedia facts: \"capital of australia\", who was Ada Lovelace"
 description = "A short encyclopedia fact about a well-known person, place, country, organization, building, work, event or concept, the kind of thing the first paragraph of its Wikipedia article answers: who someone is or was, what something is, a capital, population, birth or death date, when something was built or founded, where it is, how tall it is, who wrote it, its language, currency or leader. Not news or anything that changes daily (prices, scores, weather, stock, exchange rates), not opinions, advice, comparisons, explanations of how things work, code, calculations, or anything about the user, their files or their project"
 handler = "facts"
-max_tokens = 24
-system = "Rewrite the user's question as fact(topic; aspect). topic is the Wikipedia article title it is about, in English. aspect is one of: who, what, capital, population, born, died, built, founded, location, height, area, author, language, currency, leader, date. Output only fact(topic; aspect)."
+max_tokens = 32
+answer_model = "HuggingFaceTB/SmolLM2-360M-Instruct"
+answer_system = "You answer questions from the Wikipedia sources given. Reply with one short sentence that answers the question directly, using only facts stated in the sources. If the sources do not answer the question, reply exactly: unknown"
+system = "Rewrite the user's question as fact(topic; aspect). topic is the Wikipedia article title it is about, in English. aspect names what is asked, in a few lowercase English words: who, what, capital, population, born, died, built, founded, location, height, area, author, language, currency, leader, date, or any other property such as spouse, children, coordinates, elevation, headquarters, director. Output only fact(topic; aspect)."
 examples = []
 
 [service.constraint]
 lark = '''
 start: "fact(" TOPIC "; " ASPECT ")"
 TOPIC: /[^;()\n]{1,60}/
-ASPECT: "who" | "what" | "capital" | "population" | "born" | "died" | "built" | "founded" | "location" | "height" | "area" | "author" | "language" | "currency" | "leader" | "date"
+ASPECT: /[a-z][a-z -]{0,29}/
 '''
 
 [[service]]

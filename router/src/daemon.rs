@@ -85,23 +85,35 @@ fn spawn() -> Result<()> {
     Ok(())
 }
 
-async fn solve_once(client: &reqwest::Client, service: &str, text: &str, timeout: Duration) -> Result<SolveResponse> {
+async fn solve_once(
+    client: &reqwest::Client,
+    service: &str,
+    text: &str,
+    timeout: Duration,
+    trace: bool,
+    steps: &mut Vec<String>,
+) -> Result<SolveResponse> {
     let resp = client
         .post(format!("http://{}/s/{service}", addr()))
         .timeout(timeout)
-        .json(&SolveRequest { text: text.to_string() })
+        .json(&SolveRequest { text: text.to_string(), trace })
         .send()
         .await?;
     let status = resp.status();
     if !status.is_success() {
         let v: serde_json::Value = resp.json().await.unwrap_or_default();
+        if let Some(t) = v.get("trace").and_then(|t| t.as_array()) {
+            steps.extend(t.iter().filter_map(|s| s.as_str()).map(String::from));
+        }
         let msg = v.get("error").and_then(|e| e.as_str()).unwrap_or(status.as_str()).to_string();
         if status.as_u16() == 422 {
             return Err(anyhow!(crate::ui::Friendly(msg)));
         }
         bail!("{service}: {msg}");
     }
-    Ok(resp.json().await?)
+    let r: SolveResponse = resp.json().await?;
+    steps.extend(r.trace.iter().cloned());
+    Ok(r)
 }
 
 pub async fn solve(
@@ -109,12 +121,14 @@ pub async fn solve(
     service: &str,
     text: &str,
     timeout: Duration,
+    trace: bool,
+    steps: &mut Vec<String>,
 ) -> Result<SolveResponse> {
     ensure(client).await?;
-    match solve_once(client, service, text, timeout).await {
+    match solve_once(client, service, text, timeout, trace, steps).await {
         Err(e) if e.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_connect() || r.is_request()) => {
             ensure(client).await?;
-                    solve_once(client, service, text, timeout).await
+                    solve_once(client, service, text, timeout, trace, steps).await
         }
         Err(e) if e.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_timeout()) => Err(anyhow!(
             "{service} did not answer within {}s (model still loading? see `oh logs`, {})",

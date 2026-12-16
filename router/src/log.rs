@@ -40,6 +40,10 @@ pub struct Trace {
     pub outcome: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip)]
+    pub steps: Vec<String>,
+    #[serde(skip)]
+    pub total_ms: Option<u64>,
 }
 
 impl Trace {

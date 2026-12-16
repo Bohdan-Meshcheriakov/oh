@@ -1,4 +1,5 @@
 use crate::config::cache_dir;
+use crate::trace;
 use anyhow::{Context, Result, anyhow, bail};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tantivy::collector::TopDocs;
-use tantivy::query::{QueryParser, TermQuery};
+use tantivy::query::{BooleanQuery, FuzzyTermQuery, Occur, Query, QueryParser, TermQuery};
 use tantivy::schema::{FAST, Field, INDEXED, IndexRecordOption, STORED, STRING, Schema, TEXT, Value};
 use tantivy::{Index, IndexReader, ReloadPolicy, TantivyDocument, Term, doc};
 
@@ -19,14 +20,23 @@ pub const ASPECTS: [&str; 16] = [
 ];
 const MAX_TOPIC_WORDS: usize = 7;
 const MAX_ANSWER: usize = 320;
+const CONTEXTS: usize = 3;
+const CONTEXT_CHARS: usize = 900;
 const REST_TTL: u64 = 30 * 24 * 3600;
 const DEFAULT_URL: &str = "https://huggingface.co/datasets/bohdan-mesh/oh-facts/resolve/main/leads.jsonl.zst";
 
-static CANON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^fact\((.{1,80}); ([a-z]+)\)$").unwrap());
+static CANON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^fact\((.{1,80}); ([a-z][a-z -]{0,29})\)$").unwrap());
 
 static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     let what = r"(?:what is |what's |whats |what are |tell me )?(?:the )?";
     [
+        (format!(r"^{what}(?:latitude|longitude|coordinates|gps coordinates|lat long|lat and long|latitude and longitude) (?:of|for) (.+)$"), "coordinates"),
+        (r"^(.+?)(?:'s)? (?:coordinates|latitude|longitude|gps coordinates)$".into(), "coordinates"),
+        (r"^who (?:is|was|'s) (?:the )?(.+?) married to$".into(), "spouse"),
+        (format!(r"^(?:who (?:is|was|'s) )?{what}(?:wife|husband|spouse) of (.+)$"), "spouse"),
+        (format!(r"^{what}(?:elevation|altitude) of (.+)$"), "elevation"),
+        (format!(r"^{what}gdp of (.+)$"), "gdp"),
+        (r"^who directed (?:the )?(.+)$".into(), "director"),
         (format!(r"^{what}capital(?: city)? of (.+)$"), "capital"),
         (r"^(.+?)(?:'s|s')? capital(?: city)?$".into(), "capital"),
         (format!(r"^{what}population of (.+)$"), "population"),
@@ -120,8 +130,8 @@ pub fn parse(output: &str) -> Result<(String, String)> {
         .captures(output.trim())
         .ok_or_else(|| anyhow!("expected fact(topic; aspect), got {output:?}"))?;
     let topic = c[1].trim().to_string();
-    let aspect = c[2].to_string();
-    if topic.is_empty() || !ASPECTS.contains(&aspect.as_str()) {
+    let aspect = super::aspects::canon(&c[2]);
+    if topic.is_empty() || aspect.is_empty() {
         bail!("expected fact(topic; aspect), got {output:?}");
     }
     Ok((topic, aspect))
@@ -197,7 +207,7 @@ fn schema() -> (Schema, Fields) {
     let mut b = Schema::builder();
     let title = b.add_text_field("title", TEXT | STORED);
     let key = b.add_text_field("key", STRING);
-    let lead = b.add_text_field("lead", STORED);
+    let lead = b.add_text_field("lead", TEXT | STORED);
     let rank = b.add_u64_field("rank", INDEXED | STORED | FAST);
     let data = b.add_text_field("data", STORED);
     (b.build(), Fields { title, key, lead, rank, data })
@@ -252,6 +262,10 @@ impl Store {
     }
 
     pub fn find(&self, topic: &str) -> Result<Option<Lead>> {
+        Ok(self.exact(topic)?.into_iter().next())
+    }
+
+    fn exact(&self, topic: &str) -> Result<Vec<Lead>> {
         let s = self.reader.searcher();
         let t = fold(topic);
         let mut tries = vec![t.clone()];
@@ -261,19 +275,20 @@ impl Store {
         for k in &tries {
             let q = TermQuery::new(Term::from_field_text(self.f.key, k), IndexRecordOption::Basic);
             let hits = s.search(&q, &TopDocs::with_limit(20).order_by_score())?;
-            let best = hits
-                .into_iter()
-                .map(|(_, a)| self.lead_at(&s, a))
-                .collect::<Result<Vec<_>>>()?
-                .into_iter()
-                .min_by_key(|l| l.rank);
-            if best.is_some() {
-                return Ok(best);
+            let mut leads = hits.into_iter().map(|(_, a)| self.lead_at(&s, a)).collect::<Result<Vec<_>>>()?;
+            if !leads.is_empty() {
+                leads.sort_by_key(|l| l.rank);
+                return Ok(leads);
             }
         }
+        Ok(Vec::new())
+    }
+
+    fn by_title(&self, topic: &str) -> Result<Vec<Lead>> {
+        let s = self.reader.searcher();
         let want: Vec<String> = words(topic);
         if want.is_empty() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let mut qp = QueryParser::for_index(&self.index, vec![self.f.title]);
         qp.set_conjunction_by_default();
@@ -288,8 +303,224 @@ impl Store {
                 cands.push(l);
             }
         }
-        Ok(cands.into_iter().min_by_key(|l| l.rank))
+        cands.sort_by_key(|l| l.rank);
+        Ok(cands)
     }
+
+    fn fuzzy(&self, topic: &str) -> Result<Vec<Lead>> {
+        let s = self.reader.searcher();
+        let want = words(topic);
+        if want.is_empty() {
+            return Ok(Vec::new());
+        }
+        for dist in [1u8, 2] {
+            let parts: Vec<(Occur, Box<dyn Query>)> = want
+                .iter()
+                .map(|w| {
+                    let term = Term::from_field_text(self.f.title, w);
+                    let max = match w.chars().count() {
+                        0..=3 => 0,
+                        4..=7 => 1,
+                        _ => dist,
+                    };
+                    let q: Box<dyn Query> = if max == 0 {
+                        Box::new(TermQuery::new(term, IndexRecordOption::Basic))
+                    } else {
+                        Box::new(FuzzyTermQuery::new(term, max, true))
+                    };
+                    (Occur::Must, q)
+                })
+                .collect();
+            let hits = s.search(&BooleanQuery::new(parts), &TopDocs::with_limit(2000).order_by_score())?;
+            let mut cands = Vec::new();
+            for (_, a) in hits {
+                let l = self.lead_at(&s, a)?;
+                let extra = words(&l.title).len().saturating_sub(want.len());
+                if extra <= 1 {
+                    cands.push((extra, l));
+                }
+            }
+            if !cands.is_empty() {
+                cands.sort_by_key(|(e, l)| (*e, l.rank));
+                return Ok(cands.into_iter().map(|(_, l)| l).collect());
+            }
+            if want.iter().all(|w| w.chars().count() < 8) {
+                break;
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    fn bm25(&self, topic: &str, aspect: &str, n: usize) -> Result<Vec<(Lead, f32)>> {
+        let s = self.reader.searcher();
+        let want = words(topic);
+        if want.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut q: Vec<String> = want.iter().map(|w| format!("+{w}")).collect();
+        if let Some(c) = cue_list(aspect).into_iter().find(|c| !c.contains(' ')) {
+            q.extend(words(&c));
+        }
+        let mut qp = QueryParser::for_index(&self.index, vec![self.f.title, self.f.lead]);
+        qp.set_field_boost(self.f.title, 3.0);
+        let q = qp.parse_query_lenient(&q.join(" ")).0;
+        s.search(&q, &TopDocs::with_limit(n).order_by_score())?
+            .into_iter()
+            .map(|(score, a)| Ok((self.lead_at(&s, a)?, score)))
+            .collect()
+    }
+}
+
+pub struct Hit {
+    pub lead: Lead,
+    pub how: String,
+    pub strong: bool,
+}
+
+impl Hit {
+    fn sure(&self, topic: &str) -> bool {
+        self.strong
+            && (self.how != "wikipedia api"
+                || fold(base_title(&self.lead.title)) == fold(topic)
+                || fold(&self.lead.title) == fold(topic))
+    }
+}
+
+const PROSE_FIRST: [&str; 6] = ["who", "what", "built", "height", "area", "location"];
+
+pub fn direct(hits: &[Hit], topic: &str, aspect: &str) -> Option<(String, &'static str, String)> {
+    if !super::aspects::is_fixed(aspect) {
+        return direct_open(hits, topic, aspect);
+    }
+    for h in hits.iter().filter(|h| h.sure(topic)) {
+        let (sent, ok) = sentence(&h.lead, aspect);
+        if ok && !sent.is_empty() && PROSE_FIRST.contains(&aspect) {
+            return Some((sent, "Wikipedia", h.lead.title.clone()));
+        }
+        if let Some(s) = structured(&h.lead, aspect) {
+            return Some((s, "Wikidata", h.lead.title.clone()));
+        }
+        if ok && !sent.is_empty() {
+            return Some((sent, "Wikipedia", h.lead.title.clone()));
+        }
+    }
+    None
+}
+
+fn push(out: &mut Vec<Hit>, lead: Lead, how: String, strong: bool) {
+    if !out.iter().any(|h| h.lead.title == lead.title) {
+        out.push(Hit { lead, how, strong });
+    }
+}
+
+const HOP_ASPECTS: [&str; 6] = ["capital", "currency", "leader", "language", "population", "location"];
+
+fn hop(store: &Store, hits: &mut Vec<Hit>, aspect: &str) -> Result<()> {
+    let Some(top) = hits.first() else { return Ok(()) };
+    if !HOP_ASPECTS.contains(&aspect) || structured(&top.lead, aspect).is_some() {
+        return Ok(());
+    }
+    let from = top.lead.title.clone();
+    for key in ["country", "admin"] {
+        let Some(name) = top.lead.data.get(key).and_then(|v| v.split("; ").next()).map(str::to_string) else { continue };
+        if name == from {
+            continue;
+        }
+        if let Some(l) = store.find(&name)? {
+            trace!("linked: {from} --{key}--> {}", l.title);
+            if !hits.iter().any(|h| h.lead.title == l.title) {
+                hits.insert(1, Hit { lead: l, how: format!("linked from {from} ({key})"), strong: true });
+            }
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+pub fn gather(topic: &str, aspect: &str) -> Result<Vec<Hit>> {
+    let mut hits = Vec::new();
+    let mut exact = false;
+    let t = std::time::Instant::now();
+    match store() {
+        Some(s) => {
+            trace!("local index open ({})", trace::human(t.elapsed()));
+            let t = std::time::Instant::now();
+            for l in s.exact(topic)?.into_iter().take(CONTEXTS) {
+                exact = true;
+                let how = format!("exact title, rank {}", l.rank);
+                push(&mut hits, l, how, true);
+            }
+            if !exact {
+                for l in s.by_title(topic)?.into_iter().take(CONTEXTS) {
+                    let how = format!("title words, rank {}", l.rank);
+                    push(&mut hits, l, how, true);
+                }
+            }
+            if hits.is_empty() {
+                for l in s.fuzzy(topic)?.into_iter().take(1) {
+                    exact = true;
+                    let how = format!("fuzzy title (typo), rank {}", l.rank);
+                    push(&mut hits, l, how, true);
+                }
+            }
+            hop(&s, &mut hits, aspect)?;
+            for (l, score) in s.bm25(topic, aspect, CONTEXTS * 2)? {
+                push(&mut hits, l, format!("bm25 {score:.1}"), false);
+            }
+            trace!("local search: {} candidate(s) ({})", hits.len(), trace::human(t.elapsed()));
+        }
+        None => {
+            trace!("local index not ready");
+            prepare_in_background();
+        }
+    }
+    if !exact {
+        if rest_enabled() {
+            trace!("no exact local title: asking the Wikipedia API");
+            let t = std::time::Instant::now();
+            let r = rest(topic, aspect);
+            trace!("wikipedia api done ({})", trace::human(t.elapsed()));
+            match r {
+                Ok(v) => {
+                    let local = std::mem::take(&mut hits);
+                    for l in v {
+                        push(&mut hits, l, "wikipedia api".into(), true);
+                    }
+                    for h in local {
+                        push(&mut hits, h.lead, h.how, h.strong);
+                    }
+                }
+                Err(e) => trace!("wikipedia api failed: {e:#}"),
+            }
+        } else {
+            trace!("no exact local title, Wikipedia API off (OH_FACTS_REST=0)");
+        }
+    }
+    let hits = budget(hits, aspect);
+    for (i, h) in hits.iter().enumerate() {
+        trace!("context {}: {} ({})", i + 1, h.lead.title, h.how);
+    }
+    Ok(hits)
+}
+
+pub fn answers(l: &Lead, aspect: &str) -> bool {
+    matches!(aspect, "who" | "what") || structured(l, aspect).is_some() || sentence(l, aspect).1
+}
+
+pub fn budget(hits: Vec<Hit>, aspect: &str) -> Vec<Hit> {
+    let found = hits.len();
+    let mut out = Vec::new();
+    for h in hits.into_iter().take(CONTEXTS) {
+        let enough = h.strong && answers(&h.lead, aspect);
+        out.push(h);
+        if enough {
+            break;
+        }
+    }
+    if out.len() < found {
+        trace!("context budget: {} of {found} source(s), stopped at the first that answers {aspect}", out.len());
+    }
+    out
 }
 
 pub fn dir() -> PathBuf {
@@ -308,7 +539,7 @@ pub fn source_path() -> PathBuf {
     dir().join("leads.jsonl.zst")
 }
 
-const INDEX_VERSION: &str = "v2";
+const INDEX_VERSION: &str = "v3";
 
 fn mark() -> Option<u64> {
     let src = std::fs::read_to_string(ready_mark()).ok()?;
@@ -457,25 +688,180 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+fn direct_open(hits: &[Hit], topic: &str, aspect: &str) -> Option<(String, &'static str, String)> {
+    let h = hits.iter().find(|h| h.sure(topic))?;
+    let title = h.lead.title.clone();
+    let name = base_title(&title).to_string();
+    if aspect == "coordinates"
+        && let Some(c) = city_coordinates(&h.lead)
+    {
+        return Some((format!("{name}: {c}."), "GeoNames", title));
+    }
+    if let Some(o) = super::aspects::find(aspect) {
+        if rest_enabled() {
+            match wikidata_prop(&title, o.pid) {
+                Ok(v) if !v.is_empty() => {
+                    return Some((format!("{name} — {}: {}.", o.name, list(&v.join("; "))), "Wikidata", title));
+                }
+                Ok(_) => trace!("wikidata {} ({}) for {title}: no value", o.pid, o.name),
+                Err(e) => trace!("wikidata {} for {title} failed: {e:#}", o.pid),
+            }
+        } else {
+            trace!("open aspect {aspect}: Wikidata off (OH_FACTS_REST=0)");
+        }
+    } else {
+        trace!("open aspect {aspect:?}: no known Wikidata property, using sentences");
+    }
+    let (sent, ok) = sentence(&h.lead, aspect);
+    (ok && !sent.is_empty()).then_some((sent, "Wikipedia", title))
+}
+
+fn lat_lon(lat: f64, lon: f64) -> String {
+    format!(
+        "{:.2}° {}, {:.2}° {}",
+        lat.abs(),
+        if lat >= 0.0 { "N" } else { "S" },
+        lon.abs(),
+        if lon >= 0.0 { "E" } else { "W" }
+    )
+}
+
+fn city_coordinates(l: &Lead) -> Option<String> {
+    if !crate::geo::ready() || l.data.contains_key("currency") || l.data.contains_key("head_of_state") {
+        return None;
+    }
+    let name = fold(base_title(&l.title));
+    let key = name.split(',').next().unwrap_or(&name).trim().to_string();
+    let idx = crate::geo::index().ok()?;
+    let p = idx.exact(&key).into_iter().filter(|p| p.pop >= 1000).max_by_key(|p| p.pop)?;
+    trace!("coordinates from the offline city list: {}, {}", p.name, p.country);
+    Some(lat_lon(p.lat, p.lon))
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedProp {
+    at: u64,
+    values: Vec<String>,
+}
+
+const UNITS: [(&str, &str); 16] = [
+    ("metre", "m"), ("kilometre", "km"), ("square kilometre", "km²"), ("centimetre", "cm"), ("foot", "ft"),
+    ("mile", "mi"), ("minute", "min"), ("second", "s"), ("hour", "h"), ("kilogram", "kg"), ("tonne", "t"),
+    ("United States dollar", "USD"), ("euro", "EUR"), ("pound sterling", "GBP"), ("Japanese yen", "JPY"),
+    ("hectare", "ha"),
+];
+
+fn unit(u: &str) -> &str {
+    UNITS.iter().find(|(l, _)| *l == u).map(|(_, s)| *s).unwrap_or(u)
+}
+
+fn number(raw: &str) -> Option<String> {
+    let n: f64 = raw.trim_start_matches('+').parse().ok()?;
+    for (div, word) in [(1e12, "trillion"), (1e9, "billion"), (1e6, "million")] {
+        if n.abs() >= div {
+            let s = format!("{:.2}", n / div);
+            return Some(format!("{} {word}", s.trim_end_matches('0').trim_end_matches('.')));
+        }
+    }
+    if n.fract().abs() < 1e-9 {
+        return Some(thousands(n.round() as i64));
+    }
+    let s = format!("{n:.2}");
+    Some(s.trim_end_matches('0').trim_end_matches('.').to_string())
+}
+
+fn prop_value(b: &serde_json::Value) -> Option<String> {
+    let v = &b["val"];
+    let dt = v["datatype"].as_str().unwrap_or("");
+    let raw = v["value"].as_str()?;
+    if dt.ends_with("#wktLiteral") {
+        let inner = raw.split_once('(')?.1.trim_end_matches(')');
+        let mut it = inner.split_whitespace();
+        let lon: f64 = it.next()?.parse().ok()?;
+        let lat: f64 = it.next()?.parse().ok()?;
+        return Some(lat_lon(lat, lon));
+    }
+    if dt.ends_with("#decimal") || dt.ends_with("#integer") || dt.ends_with("#double") {
+        let n = number(raw)?;
+        let unit = b["unitLabel"]["value"].as_str().filter(|u| *u != "1" && !u.starts_with('Q'));
+        return Some(match unit {
+            Some(u) => format!("{n} {}", self::unit(u)),
+            None => n,
+        });
+    }
+    wd_value(b)
+}
+
+fn wikidata_prop(title: &str, pid: &str) -> Result<Vec<String>> {
+    let key: String = fold(title).chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).take(80).collect();
+    let path = dir().join("rest").join(format!("wd_{key}_{pid}.json"));
+    if let Ok(src) = std::fs::read_to_string(&path)
+        && let Ok(c) = serde_json::from_str::<CachedProp>(&src)
+        && now_secs().saturating_sub(c.at) < REST_TTL
+    {
+        trace!("wikidata {pid} for {title}: cached");
+        return Ok(c.values);
+    }
+    let t = std::time::Instant::now();
+    let esc = title.replace('\\', "\\\\").replace('"', "\\\"");
+    let q = format!(
+        "SELECT ?val ?valLabel ?unitLabel ?rank WHERE {{ ?a schema:about ?item; schema:isPartOf <https://en.wikipedia.org/>; schema:name \"{esc}\"@en . ?item p:{pid} ?st . ?st ps:{pid} ?val . ?st wikibase:rank ?rank . FILTER(?rank != wikibase:DeprecatedRank) OPTIONAL {{ ?st psv:{pid} ?node . ?node wikibase:quantityUnit ?unit . }} SERVICE wikibase:label {{ bd:serviceParam wikibase:language \"en,mul\". }} }} LIMIT 20"
+    );
+    let resp = ureq::get(&sparql_url())
+        .query("query", &q)
+        .header("User-Agent", user_agent())
+        .header("Accept", "application/sparql-results+json")
+        .config()
+        .timeout_global(Some(Duration::from_secs(4)))
+        .build()
+        .call()
+        .context("Wikidata lookup failed")?;
+    let body = resp.into_body().read_to_string()?;
+    let v: serde_json::Value = serde_json::from_str(&body)?;
+    let mut rows: Vec<(bool, String)> = Vec::new();
+    for b in v["results"]["bindings"].as_array().into_iter().flatten() {
+        let preferred = b["rank"]["value"].as_str().is_some_and(|r| r.ends_with("PreferredRank"));
+        if let Some(val) = prop_value(b)
+            && !rows.iter().any(|(_, v)| *v == val)
+        {
+            rows.push((preferred, val));
+        }
+    }
+    if rows.iter().any(|(p, _)| *p) {
+        rows.retain(|(p, _)| *p);
+    }
+    let values: Vec<String> = rows.into_iter().map(|(_, v)| v).take(5).collect();
+    trace!("wikidata {pid} for {title}: {} value(s) ({})", values.len(), trace::human(t.elapsed()));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+        let _ = std::fs::write(&path, serde_json::to_string(&CachedProp { at: now_secs(), values: values.clone() })?);
+    }
+    Ok(values)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Cached {
     at: u64,
-    lead: Option<Lead>,
+    leads: Vec<Lead>,
 }
 
-fn rest_cache(topic: &str) -> PathBuf {
-    let key: String = fold(topic).chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).take(80).collect();
-    dir().join("rest").join(format!("{key}.json"))
+fn rest_cache(topic: &str, aspect: &str) -> PathBuf {
+    let key: String = fold(&format!("{topic} {}", if matches!(aspect, "who" | "what") { "text" } else { "data" })).chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).take(80).collect();
+    dir().join("rest").join(format!("{key}.v3.json"))
 }
 
-fn rest(topic: &str) -> Result<Option<Lead>> {
-    let path = rest_cache(topic);
-    if let Ok(src) = std::fs::read_to_string(&path)
-        && let Ok(c) = serde_json::from_str::<Cached>(&src)
-        && now_secs().saturating_sub(c.at) < REST_TTL
-    {
-        return Ok(c.lead);
+fn search(topic: &str) -> Result<(Vec<Lead>, Option<String>)> {
+    match search_once(topic) {
+        Err(e) if !matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(_))) => {
+            trace!("wikipedia api: {e:#}, retrying once");
+            search_once(topic)
+        }
+        r => r,
     }
+}
+
+fn search_once(topic: &str) -> Result<(Vec<Lead>, Option<String>)> {
+    let limit = CONTEXTS.to_string();
     let resp = ureq::get(&api_url())
         .query_pairs([
             ("action", "query"),
@@ -483,38 +869,84 @@ fn rest(topic: &str) -> Result<Option<Lead>> {
             ("formatversion", "2"),
             ("generator", "search"),
             ("gsrsearch", topic),
-            ("gsrlimit", "1"),
+            ("gsrlimit", limit.as_str()),
             ("gsrnamespace", "0"),
+            ("list", "search"),
+            ("srsearch", topic),
+            ("srinfo", "suggestion"),
+            ("srprop", ""),
+            ("srlimit", "1"),
             ("prop", "extracts"),
             ("exintro", "1"),
             ("explaintext", "1"),
+            ("exlimit", limit.as_str()),
             ("redirects", "1"),
         ])
         .header("User-Agent", user_agent())
         .config()
-        .timeout_global(Some(Duration::from_secs(3)))
+        .timeout_global(Some(Duration::from_secs(4)))
         .build()
-        .call()
-        .context("Wikipedia lookup failed")?;
-    let body = resp.into_body().read_to_string().context("Wikipedia answer unreadable")?;
+        .call()?;
+    let body = resp.into_body().read_to_string()?;
     let v: serde_json::Value = serde_json::from_str(&body).context("Wikipedia answer unreadable")?;
-    let lead = v["query"]["pages"].as_array().and_then(|p| p.first()).and_then(|p| {
-        let title = p["title"].as_str()?.to_string();
-        let lead = p["extract"].as_str()?.trim().to_string();
-        (lead.len() > 20 && !lead[..lead.len().min(300)].contains("may refer to")).then_some(Lead { title, lead, ..Default::default() })
-    });
-    let lead = lead.map(|mut l| {
+    let suggestion = v["query"]["searchinfo"]["suggestion"].as_str().map(str::to_string);
+    let mut pages: Vec<&serde_json::Value> = v["query"]["pages"].as_array().into_iter().flatten().collect();
+    pages.sort_by_key(|p| p["index"].as_u64().unwrap_or(u64::MAX));
+    let leads = pages
+        .into_iter()
+        .filter_map(|p| {
+            let title = p["title"].as_str()?.to_string();
+            let lead = p["extract"].as_str()?.trim().to_string();
+            (lead.len() > 20 && !lead[..lead.floor_char_boundary(300)].contains("may refer to"))
+                .then_some(Lead { title, lead, ..Default::default() })
+        })
+        .collect();
+    Ok((leads, suggestion))
+}
+
+fn about(l: &Lead, topic: &str) -> bool {
+    let want = words(topic);
+    let have: HashSet<String> = words(&format!("{} {}", l.title, l.lead)).into_iter().collect();
+    want.iter().filter(|w| have.contains(*w)).count() * 2 >= want.len().max(1)
+}
+
+fn rest(topic: &str, aspect: &str) -> Result<Vec<Lead>> {
+    let path = rest_cache(topic, aspect);
+    if let Ok(src) = std::fs::read_to_string(&path)
+        && let Ok(c) = serde_json::from_str::<Cached>(&src)
+        && now_secs().saturating_sub(c.at) < REST_TTL
+    {
+        trace!("wikipedia api: cached {} result(s)", c.leads.len());
+        return Ok(c.leads);
+    }
+    let t = std::time::Instant::now();
+    let (mut leads, suggestion) = search(topic)?;
+    let mut query = topic.to_string();
+    trace!("wikipedia search: {} page(s) ({})", leads.len(), trace::human(t.elapsed()));
+    if let Some(sug) = suggestion.filter(|s| fold(s) != fold(topic)) {
+        let t = std::time::Instant::now();
+        leads = search(&sug)?.0;
+        trace!("wikipedia suggests {sug:?}: {} page(s) ({})", leads.len(), trace::human(t.elapsed()));
+        query = sug;
+    }
+    let before = leads.len();
+    leads.retain(|l| about(l, &query));
+    if leads.len() < before {
+        trace!("dropped {} page(s) not about {query:?}", before - leads.len());
+    }
+    if let Some(l) = leads.first_mut().filter(|_| !matches!(aspect, "who" | "what")) {
+        let t = std::time::Instant::now();
         match wikidata(&l.title) {
             Ok(d) => l.data = d,
             Err(e) => eprintln!("oh: wikidata for {}: {e:#}", l.title),
         }
-        l
-    });
+        trace!("wikidata for {} ({})", l.title, trace::human(t.elapsed()));
+    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
-        let _ = std::fs::write(&path, serde_json::to_string(&Cached { at: now_secs(), lead: lead.clone() })?);
+        let _ = std::fs::write(&path, serde_json::to_string(&Cached { at: now_secs(), leads: leads.clone() })?);
     }
-    Ok(lead)
+    Ok(leads)
 }
 
 const PROPS: [(&str, &str); 22] = [
@@ -583,7 +1015,7 @@ fn wikidata(title: &str) -> Result<BTreeMap<String, String>> {
     let esc = title.replace('\\', "\\\\").replace('"', "\\\"");
     let props: Vec<String> = PROPS.iter().map(|(p, _)| format!("wdt:{p}")).collect();
     let q = format!(
-        "SELECT ?p ?val ?valLabel WHERE {{ ?a schema:about ?item; schema:isPartOf <https://en.wikipedia.org/>; schema:name \"{esc}\"@en . VALUES ?p {{ {} }} ?item ?p ?val . SERVICE wikibase:label {{ bd:serviceParam wikibase:language \"en\". }} }}",
+        "SELECT ?p ?val ?valLabel WHERE {{ ?a schema:about ?item; schema:isPartOf <https://en.wikipedia.org/>; schema:name \"{esc}\"@en . VALUES ?p {{ {} }} ?item ?p ?val . SERVICE wikibase:label {{ bd:serviceParam wikibase:language \"en,mul\". }} }}",
         props.join(" ")
     );
     let resp = ureq::get(&sparql_url())
@@ -681,9 +1113,17 @@ fn cues(aspect: &str) -> &'static [&'static str] {
     }
 }
 
+fn cue_list(aspect: &str) -> Vec<String> {
+    if super::aspects::is_fixed(aspect) {
+        cues(aspect).iter().map(|c| c.to_string()).collect()
+    } else {
+        super::aspects::open_cues(aspect)
+    }
+}
+
 fn score(s: &str, aspect: &str) -> usize {
     let l = s.to_lowercase();
-    let mut n = cues(aspect).iter().filter(|c| l.contains(*c)).count() * 2;
+    let mut n = cue_list(aspect).iter().filter(|c| l.contains(String::as_str(c))).count() * 2;
     if matches!(aspect, "born" | "died" | "built" | "founded" | "date") && YEAR.is_match(s) {
         n += 1;
     }
@@ -837,31 +1277,170 @@ pub fn answer(lead: &Lead, aspect: &str) -> (String, &'static str) {
     (sent, "Wikipedia")
 }
 
-pub fn lookup(topic: &str) -> Result<Lead> {
-    let local = match store() {
-        Some(s) => s.find(topic)?,
-        None => {
-            prepare_in_background();
-            None
+fn context(i: usize, l: &Lead) -> String {
+    let mut s = format!("[{}] {}\n", i + 1, l.title);
+    if !l.data.is_empty() {
+        let facts: Vec<String> = l.data.iter().map(|(k, v)| format!("{}: {}", k.replace('_', " "), list(v))).collect();
+        s.push_str(&format!("Facts: {}\n", facts.join("; ")));
+    }
+    let mut text = String::new();
+    for sent in sentences(&l.lead).iter().take(6) {
+        let sent = declutter(sent);
+        if !text.is_empty() && text.len() + sent.len() > CONTEXT_CHARS {
+            break;
         }
-    };
-    if let Some(l) = local {
-        return Ok(l);
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(&sent);
     }
-    if !rest_enabled() {
-        bail!("No local Wikipedia article for {topic:?}");
-    }
-    rest(topic)?.ok_or_else(|| anyhow!("Wikipedia has no article for {topic:?}"))
+    s.push_str(&text);
+    s
 }
 
-pub fn finish(output: &str) -> Result<String> {
-    let (topic, aspect) = parse(output)?;
-    let lead = lookup(&topic)?;
-    let (a, src) = answer(&lead, &aspect);
-    if a.is_empty() {
-        bail!("Wikipedia article {:?} has no summary", lead.title);
+pub fn prompt(question: &str, topic: &str, aspect: &str, hits: &[Hit]) -> String {
+    let ctx: Vec<String> = hits.iter().enumerate().map(|(i, h)| context(i, &h.lead)).collect();
+    format!("Sources:\n{}\n\nQuestion: {}\nLooking for: {}", ctx.join("\n\n"), question.trim(), wanted(topic, aspect))
+}
+
+fn wanted(topic: &str, aspect: &str) -> String {
+    match aspect {
+        "who" => format!("who {topic} is or was"),
+        "what" => format!("what {topic} is"),
+        "born" => format!("when and where {topic} was born"),
+        "died" => format!("when {topic} died"),
+        "built" => format!("when {topic} was built"),
+        "founded" => format!("when and by whom {topic} was founded"),
+        "location" => format!("where {topic} is"),
+        "author" => format!("who wrote or made {topic}"),
+        "date" => format!("when {topic} happened"),
+        "leader" => format!("who leads {topic}"),
+        a => format!("the {a} of {topic}"),
     }
-    Ok(format!("{a} ({src}: {})", lead.title))
+}
+
+static ANSWER_JUNK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?i:answer:\s*)|\s*\[\d+\]").unwrap());
+static NUM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d[\d,.]*\d|\d").unwrap());
+
+const NOT_NAMES: [&str; 22] = [
+    "The", "A", "An", "It", "Its", "In", "On", "At", "He", "She", "They", "His", "Her", "Their", "This", "That", "There",
+    "Yes", "No", "According", "Wikipedia", "Source",
+];
+
+pub fn terms(answer: &str) -> (Vec<String>, Vec<String>) {
+    let nums: Vec<String> = NUM.find_iter(answer).map(|m| m.as_str().replace(',', "").trim_end_matches('.').to_string()).collect();
+    let names: Vec<String> = answer
+        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-')
+        .filter(|w| w.chars().next().is_some_and(char::is_uppercase) && !NOT_NAMES.contains(w))
+        .map(fold)
+        .collect();
+    (nums, names)
+}
+
+pub fn grounded(answer: &str, sources: &str) -> (bool, String) {
+    let (nums, names) = terms(answer);
+    let hay = fold(sources).replace(',', "");
+    let hay_words: HashSet<&str> = hay.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-').collect();
+    let num_hit = nums.iter().filter(|n| hay.contains(String::as_str(n))).count();
+    let name_hit = names.iter().filter(|n| hay_words.contains(String::as_str(n))).count();
+    let total = nums.len() + names.len();
+    let hit = num_hit + name_hit;
+    let ok = total == 0 || (hit * 2 >= total && (nums.is_empty() || num_hit > 0) && (names.is_empty() || name_hit > 0));
+    (ok, format!("{hit}/{total} names and numbers found in sources ({num_hit}/{} numbers)", nums.len()))
+}
+
+pub fn echoes(answer: &str, topic: &str, hits: &[Hit]) -> bool {
+    let a = fold(answer.trim_end_matches(['.', '!']));
+    a == fold(topic) || hits.iter().any(|h| a == fold(&h.lead.title) || a == fold(base_title(&h.lead.title)))
+}
+
+fn clean_answer(out: &str) -> String {
+    let line = out.trim().lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    shorten(&ANSWER_JUNK.replace_all(line, ""))
+}
+
+fn source_of<'a>(answer: &str, hits: &'a [Hit]) -> &'a Lead {
+    let (nums, names) = terms(answer);
+    hits.iter()
+        .enumerate()
+        .max_by_key(|(i, h)| {
+            let hay = fold(&context(*i, &h.lead)).replace(',', "");
+            let n = nums.iter().chain(names.iter()).filter(|t| hay.contains(String::as_str(t))).count();
+            (n, std::cmp::Reverse(*i))
+        })
+        .map(|(_, h)| &h.lead)
+        .unwrap_or(&hits[0].lead)
+}
+
+fn rules_answer(hits: &[Hit], aspect: &str) -> Result<String> {
+    let h = hits.iter().find(|h| h.strong).ok_or_else(|| anyhow!("No Wikipedia article found"))?;
+    let (a, src) = answer(&h.lead, aspect);
+    trace!("answered by rules from {} ({src})", h.lead.title);
+    if a.is_empty() {
+        bail!("Wikipedia article {:?} has no summary", h.lead.title);
+    }
+    Ok(format!("{a} ({src}: {})", h.lead.title))
+}
+
+static SOURCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\((?:Wikipedia|Wikidata|GeoNames): ([^()]*(?:\([^()]*\))?)\)$").unwrap());
+
+pub fn url(title: &str) -> String {
+    let mut out = String::from("https://en.wikipedia.org/wiki/");
+    for b in title.replace(' ', "_").bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~(),'!*:".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+pub fn display(result: &str) -> String {
+    match SOURCE.captures(result.trim_end()) {
+        Some(c) => format!("{result}\n{}", url(&c[1])),
+        None => result.to_string(),
+    }
+}
+
+pub fn finish(output: &str, question: &str, generate: super::Gen) -> Result<String> {
+    let (topic, aspect) = parse(output)?;
+    trace!("query: topic {topic:?}, aspect {aspect}");
+    let hits = gather(&topic, &aspect)?;
+    if hits.is_empty() {
+        bail!("No Wikipedia article for {topic:?}");
+    }
+    if let Some((a, src, title)) = direct(&hits, &topic, &aspect) {
+        trace!("tier {}: {src} answer from {title}, model skipped", if src == "Wikipedia" { 2 } else { 1 });
+        return Ok(format!("{a} ({src}: {title})"));
+    }
+    trace!("tier 3: no sure article answers {aspect} directly, asking the answer model");
+    let t = std::time::Instant::now();
+    let user = prompt(if question.trim().is_empty() { &topic } else { question }, &topic, &aspect, &hits);
+    trace!("prompt built: {} chars ({})", user.len(), trace::human(t.elapsed()));
+    let out = match generate(&user) {
+        Ok(o) => o,
+        Err(e) => {
+            trace!("answer model unavailable ({e:#}): falling back to rules");
+            return rules_answer(&hits, &aspect);
+        }
+    };
+    let a = clean_answer(&out);
+    if a.is_empty() || fold(&a).trim_end_matches('.').starts_with("unknown") {
+        trace!("answer model: sources don't answer it");
+        bail!("Wikipedia doesn't answer that directly. Ask your assistant instead");
+    }
+    if echoes(&a, &topic, &hits) {
+        trace!("answer only repeats a title or the topic → reject");
+        bail!("Couldn't find a clear answer on Wikipedia. Ask your assistant instead");
+    }
+    let (ok, why) = grounded(&a, &user);
+    trace!("grounding: {why} → {}", if ok { "pass" } else { "reject" });
+    if !ok {
+        bail!("Couldn't back that answer with Wikipedia. Ask your assistant instead");
+    }
+    let src = source_of(&a, &hits);
+    Ok(format!("{a} (Wikipedia: {})", src.title))
 }
 
 #[cfg(test)]
@@ -891,6 +1470,10 @@ mod tests {
         assert_eq!(fp("what language do they speak in brazil"), "fact(brazil; language)");
         assert_eq!(fp("where is timbuktu"), "fact(timbuktu; location)");
         assert_eq!(fp("who founded spacex"), "fact(spacex; founded)");
+        assert_eq!(fp("latitude of tokyo"), "fact(tokyo; coordinates)");
+        assert_eq!(fp("who was marie curie married to"), "fact(marie curie; spouse)");
+        assert_eq!(fp("who is the wife of barack obama"), "fact(barack obama; spouse)");
+        assert_eq!(fp("elevation of denver"), "fact(denver; elevation)");
     }
 
     #[test]
@@ -924,7 +1507,10 @@ mod tests {
     #[test]
     fn parses_canonical_form() {
         assert_eq!(parse("fact(Eiffel Tower; built)").unwrap(), ("Eiffel Tower".into(), "built".into()));
-        assert!(parse("fact(x; weird)").is_err());
+        assert_eq!(parse("fact(Tokyo; latitude)").unwrap(), ("Tokyo".into(), "coordinates".into()));
+        assert_eq!(parse("fact(Marie Curie; date of birth)").unwrap(), ("Marie Curie".into(), "born".into()));
+        assert_eq!(parse("fact(x; favourite colour)").unwrap().1, "favourite colour");
+        assert!(parse("fact(x; Weird!)").is_err());
         assert!(parse("Eiffel Tower").is_err());
     }
 
@@ -979,11 +1565,133 @@ mod tests {
         let t = |q: &str| s.find(q).unwrap().map(|l| l.title).unwrap_or_default();
         assert_eq!(t("australia"), "Australia");
         assert_eq!(t("Mercury"), "Mercury (planet)");
-        assert_eq!(t("einstein"), "Albert Einstein");
         assert_eq!(t("beatles"), "The Beatles");
         assert_eq!(t("the beatles"), "The Beatles");
         assert_eq!(t("zanzibar"), "");
-        assert_eq!(t("war and peace"), "");
+        let titles = |v: Vec<Lead>| v.into_iter().map(|l| l.title).collect::<Vec<_>>();
+        assert_eq!(titles(s.exact("mercury").unwrap()), vec!["Mercury (planet)", "Mercury (element)"]);
+        assert_eq!(titles(s.by_title("einstein").unwrap()), vec!["Albert Einstein"]);
+        assert!(s.by_title("war and peace").unwrap().is_empty());
+        assert_eq!(titles(s.fuzzy("austrlia").unwrap()), vec!["Australia"]);
+        assert_eq!(titles(s.fuzzy("beatels").unwrap()), vec!["The Beatles"]);
+        assert!(s.fuzzy("zanzibar").unwrap().is_empty());
+        let b = s.bm25("sydney", "capital", 3).unwrap();
+        assert_eq!(b.first().map(|(l, _)| l.title.as_str()), Some("Australia"));
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn grounding_needs_half_and_a_number() {
+        let src = "[1] Australia\nFacts: capital: Canberra; population: 27,614,411\nAustralia is a country.";
+        assert!(grounded("The capital of Australia is Canberra.", src).0);
+        assert!(grounded("Australia has 27,614,411 people.", src).0);
+        assert!(!grounded("Australia has 31,000,000 people.", src).0);
+        assert!(!grounded("The capital is Sydney, founded by James Cook.", src).0);
+        assert!(grounded("It is a country.", src).0);
+        assert!(!grounded("Einstein had 2 children.", "[1] Tito Topin\nTopin wrote 2 novels.").0);
+    }
+
+    #[test]
+    fn budget_stops_at_first_answering_source() {
+        let h = |t: &str, lead: &str, data: &[(&str, &str)], strong: bool| Hit {
+            lead: Lead { title: t.into(), lead: lead.into(), data: data.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Default::default() },
+            how: String::new(),
+            strong,
+        };
+        let titles = |v: Vec<Hit>| v.into_iter().map(|h| h.lead.title).collect::<Vec<_>>();
+        let pele = vec![h("Pelé", "Pelé was a Brazilian footballer.", &[], true), h("Abedi Pele", "Abedi Pele is a Ghanaian footballer.", &[], false)];
+        assert_eq!(titles(budget(pele, "who")), vec!["Pelé"]);
+        let gb = vec![
+            h("Great Britain", "Great Britain is an island.", &[("country", "United Kingdom")], true),
+            h("United Kingdom", "The UK is a country.", &[("capital", "London")], true),
+            h("SS Great Britain", "A ship.", &[], false),
+        ];
+        assert_eq!(titles(budget(gb, "capital")), vec!["Great Britain", "United Kingdom"]);
+        let weak = vec![h("A", "Nothing here.", &[], false), h("B", "Its capital is X.", &[], false), h("C", "c", &[], false)];
+        assert_eq!(budget(weak, "capital").len(), 3);
+    }
+
+    #[test]
+    fn tiers_answer_without_the_model() {
+        let h = |t: &str, lead: &str, data: &[(&str, &str)], how: &str, strong: bool| Hit {
+            lead: Lead { title: t.into(), lead: lead.into(), data: data.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Default::default() },
+            how: how.into(),
+            strong,
+        };
+        let gb = vec![
+            h("Great Britain", "Great Britain is an island.", &[("country", "United Kingdom")], "exact title", true),
+            h("United Kingdom", "The UK is a country.", &[("capital", "London")], "linked", true),
+        ];
+        assert_eq!(direct(&gb, "great britain", "capital").map(|d| (d.0, d.1)), Some(("The capital of United Kingdom is London.".into(), "Wikidata")));
+        let godiva = vec![h("Lady Godiva", "Lady Godiva was an English noblewoman. She rode naked.", &[], "exact title", true)];
+        assert_eq!(direct(&godiva, "lady godiva", "who").map(|d| d.0), Some("Lady Godiva was an English noblewoman.".into()));
+        let eiffel = vec![h("Eiffel Tower", "The Eiffel Tower is a tower. It was constructed from 1887 to 1889.", &[], "exact title", true)];
+        assert_eq!(direct(&eiffel, "eiffel tower", "built").map(|d| d.0), Some("It was constructed from 1887 to 1889.".into()));
+        let api = vec![h("Wardenclyffe Tower", "Wardenclyffe Tower was a station.", &[], "wikipedia api", true)];
+        assert!(direct(&api, "nikola tesla the inventor", "who").is_none());
+        let noise = vec![h("Abedi Pele", "Abedi Pele is a footballer.", &[], "bm25 40.0", false)];
+        assert!(direct(&noise, "pele", "who").is_none());
+        let nothing = vec![h("Great Britain", "Great Britain is an island.", &[], "exact title", true)];
+        assert!(direct(&nothing, "great britain", "capital").is_none());
+    }
+
+    #[test]
+    fn formats_open_wikidata_values() {
+        let b = |dt: &str, v: &str, unit: Option<&str>| {
+            let mut j = serde_json::json!({ "val": { "type": "literal", "datatype": dt, "value": v } });
+            if let Some(u) = unit {
+                j["unitLabel"] = serde_json::json!({ "value": u });
+            }
+            j
+        };
+        assert_eq!(prop_value(&b("http://www.opengis.net/ont/geosparql#wktLiteral", "Point(139.6917 35.6895)", None)).as_deref(), Some("35.69° N, 139.69° E"));
+        assert_eq!(prop_value(&b("http://www.opengis.net/ont/geosparql#wktLiteral", "Point(-74.006 -40.7)", None)).as_deref(), Some("40.70° S, 74.01° W"));
+        assert_eq!(prop_value(&b("http://www.w3.org/2001/XMLSchema#decimal", "+8848.86", Some("metre"))).as_deref(), Some("8848.86 m"));
+        assert_eq!(prop_value(&b("http://www.w3.org/2001/XMLSchema#decimal", "+161000", Some("1"))).as_deref(), Some("161,000"));
+        assert_eq!(prop_value(&b("http://www.w3.org/2001/XMLSchema#decimal", "+4121200000000", Some("euro"))).as_deref(), Some("4.12 trillion EUR"));
+        assert_eq!(prop_value(&b("http://www.w3.org/2001/XMLSchema#decimal", "+1609", Some("metre"))).as_deref(), Some("1,609 m"));
+    }
+
+    #[test]
+    fn open_aspects_use_their_own_cue_words() {
+        let l = Lead { title: "Marie Curie".into(), lead: "Marie Curie was a physicist. She married Pierre Curie in 1895.".into(), ..Default::default() };
+        assert_eq!(sentence(&l, "spouse"), ("She married Pierre Curie in 1895.".into(), true));
+    }
+
+    #[test]
+    fn links_the_source_article() {
+        assert_eq!(url("Pelé"), "https://en.wikipedia.org/wiki/Pel%C3%A9");
+        assert_eq!(url("Mercury (planet)"), "https://en.wikipedia.org/wiki/Mercury_(planet)");
+        assert_eq!(url("AT&T"), "https://en.wikipedia.org/wiki/AT%26T");
+        assert_eq!(
+            display("It is red. (Wikipedia: Mars (planet))"),
+            "It is red. (Wikipedia: Mars (planet))\nhttps://en.wikipedia.org/wiki/Mars_(planet)"
+        );
+        assert_eq!(display("The capital is London. (Wikidata: United Kingdom)").lines().nth(1), Some("https://en.wikipedia.org/wiki/United_Kingdom"));
+        assert_eq!(display("no source"), "no source");
+    }
+
+    #[test]
+    fn rejects_bare_title_echo() {
+        let h = |t: &str| Hit { lead: Lead { title: t.into(), ..Default::default() }, how: String::new(), strong: true };
+        let hits = vec![h("Ayun Stream"), h("Hypatia")];
+        assert!(echoes("Ayun Stream", "waterfal", &hits));
+        assert!(echoes("Hypatia of Alexandria.", "hypatia of alexandria", &hits));
+        assert!(!echoes("A Brazilian footballer.", "pele", &hits));
+        assert!(!echoes("London", "great britain", &hits));
+    }
+
+    #[test]
+    fn keeps_pages_about_the_topic() {
+        let l = |t: &str, d: &str| Lead { title: t.into(), lead: d.into(), ..Default::default() };
+        assert!(about(&l("Waterfall", "A waterfall is a point in a river."), "waterfall"));
+        assert!(!about(&l("High Sheriff of Lancashire", "An office in Lancashire."), "waterfall"));
+        assert!(about(&l("Zaha Hadid", "Partner Patrik Schumacher led the firm."), "zaha hadid's partner patrik schumacher"));
+    }
+
+    #[test]
+    fn cleans_model_answers() {
+        assert_eq!(clean_answer("Answer: London is the capital [2].\nmore"), "London is the capital.");
+        assert_eq!(clean_answer("  \nunknown"), "unknown");
     }
 }

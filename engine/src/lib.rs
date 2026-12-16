@@ -2,6 +2,7 @@ pub mod config;
 pub mod geo;
 pub mod handlers;
 pub mod model;
+pub mod trace;
 
 use anyhow::{Result, anyhow};
 use axum::extract::{Path, State};
@@ -24,6 +25,8 @@ const LOAD_RETRY_AFTER: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SolveRequest {
     pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trace: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +38,8 @@ pub struct SolveResponse {
     pub display: String,
     pub via: String,
     pub ms: u128,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trace: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -163,26 +168,50 @@ impl Engine {
     pub fn solve(&self, svc: &Service, text: &str) -> Result<SolveResponse, SolveError> {
         let start = Instant::now();
         let handler = svc.handler.as_deref();
+        trace!("service {} (handler {})", svc.name, handler.unwrap_or("none"));
+        let t = Instant::now();
         let fast = handlers::fast_path(handler, text).filter(|o| handlers::usable(handler, o));
         let (output, via) = match fast {
-            Some(o) => (o, "rule"),
+            Some(o) => {
+                trace!("rules matched: {o} ({})", trace::human(t.elapsed()));
+                (o, "rule")
+            }
             None => {
+                trace!("rules: no match");
                 let id = svc
                     .model
                     .as_deref()
                     .ok_or_else(|| SolveError::Failed("Couldn't read that. Try rephrasing".into()))?;
+                let t = Instant::now();
                 let m = self.model(id)?;
+                trace!("query model ready ({})", trace::human(t.elapsed()));
+                let t = Instant::now();
                 let prompt = model::chatml(svc.system.as_deref(), &svc.examples, text);
+                trace!("query model input:\n{}{}", prompt.prefix, prompt.suffix);
                 let out = std::panic::catch_unwind(AssertUnwindSafe(|| {
                     m.generate(&prompt, svc.constraint.as_ref(), svc.max_tokens)
                 }))
                 .map_err(|p| SolveError::Failed(format!("model crashed: {}", panic_msg(p))))?
                 .map_err(|e| SolveError::Failed(format!("model could not answer: {e:#}")))?;
+                trace!("query model {id} → {out} ({})", trace::human(t.elapsed()));
                 (out, "model")
             }
         };
-        let result =
-            handlers::finish(handler, &output).map_err(|e| SolveError::Failed(handlers::failure(handler, &e)))?;
+        let generate = |user: &str| -> Result<String> {
+            let id = svc.answer_model.as_deref().ok_or_else(|| anyhow!("no answer model configured"))?;
+            let t = Instant::now();
+            let m = self.model(id).map_err(|e| anyhow!("{e}"))?;
+            trace!("answer model ready ({})", trace::human(t.elapsed()));
+            let t = Instant::now();
+            let prompt = model::chatml(svc.answer_system.as_deref(), &[], user);
+            trace!("answer model input:\n{}{}", prompt.prefix, prompt.suffix);
+            let out = std::panic::catch_unwind(AssertUnwindSafe(|| m.generate(&prompt, None, svc.answer_max_tokens)))
+                .map_err(|p| anyhow!("answer model crashed: {}", panic_msg(p)))??;
+            trace!("answer model {id} → {:?} ({})", out.trim(), trace::human(t.elapsed()));
+            Ok(out)
+        };
+        let result = handlers::finish(handler, &output, text, &generate)
+            .map_err(|e| SolveError::Failed(handlers::failure(handler, &e)))?;
         let display = handlers::display(handler, &output, &result);
         Ok(SolveResponse {
             service: svc.name.clone(),
@@ -191,11 +220,51 @@ impl Engine {
             display,
             via: via.to_string(),
             ms: start.elapsed().as_millis(),
+            trace: Vec::new(),
         })
     }
 
-    pub fn warm(&self) {
+    fn fetch_all(&self) {
+        let mut ids: Vec<&str> = Vec::new();
         for s in self.config.services.iter().filter(|s| !s.planned) {
+            for id in [s.model.as_deref(), s.answer_model.as_deref()].into_iter().flatten() {
+                if !ids.contains(&id) && model::cached_bytes(id).is_none() {
+                    ids.push(id);
+                }
+            }
+        }
+        if ids.len() < 2 {
+            return;
+        }
+        let progress: Mutex<std::collections::BTreeMap<String, String>> = Mutex::new(Default::default());
+        let show = |id: &str, msg: String| {
+            let mut p = lock(&progress);
+            p.insert(id.to_string(), msg);
+            let line: Vec<String> = p.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+            self.set_status(Some(line.join(", ")));
+        };
+        std::thread::scope(|sc| {
+            for id in &ids {
+                let show = &show;
+                sc.spawn(move || {
+                    if let Err(e) = model::fetch(id, &|m| show(id, m)) {
+                        eprintln!("oh: download {id}: {e:#}");
+                    }
+                });
+            }
+        });
+        self.set_status(None);
+    }
+
+    pub fn warm(&self) {
+        self.fetch_all();
+        for s in self.config.services.iter().filter(|s| !s.planned) {
+            if let Some(id) = &s.answer_model {
+                match self.model(id) {
+                    Ok(_) => eprintln!("oh: loaded {id} for {} answers", s.name),
+                    Err(e) => eprintln!("oh: warm {id}: {e}"),
+                }
+            }
             if let Some(id) = &s.model {
                 match self.model(id) {
                     Ok(m) => {
@@ -223,11 +292,15 @@ impl Engine {
     }
 }
 
-struct ApiError(StatusCode, String);
+struct ApiError(StatusCode, String, Vec<String>);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(serde_json::json!({ "error": self.1 }))).into_response()
+        let mut body = serde_json::json!({ "error": self.1 });
+        if !self.2.is_empty() {
+            body["trace"] = serde_json::json!(self.2);
+        }
+        (self.0, Json(body)).into_response()
     }
 }
 
@@ -266,25 +339,31 @@ async fn solve(
         .config
         .get(&name)
         .cloned()
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("unknown service {name}")))?;
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("unknown service {name}"), Vec::new()))?;
     if svc.planned {
-        return Err(ApiError(StatusCode::CONFLICT, format!("service {name} is planned, not built yet")));
+        return Err(ApiError(StatusCode::CONFLICT, format!("service {name} is planned, not built yet"), Vec::new()));
     }
     e.inflight.fetch_add(1, Ordering::Relaxed);
     let guard = Inflight(e.clone());
     let res = tokio::task::spawn_blocking(move || {
+        trace::start(req.trace);
         let r = e.solve(&svc, &req.text);
+        let steps = trace::take();
         drop(guard);
-        r
+        r.map(|mut r| {
+            r.trace = steps.clone();
+            r
+        })
+        .map_err(|err| (err, steps))
     })
     .await
-    .map_err(|err| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("worker failed: {err}")))?;
+    .map_err(|err| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("worker failed: {err}"), Vec::new()))?;
     match res {
         Ok(r) => Ok(Json(r)),
-        Err(SolveError::ModelUnavailable(m)) => {
-            Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, format!("model unavailable: {m}")))
+        Err((SolveError::ModelUnavailable(m), steps)) => {
+            Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, format!("model unavailable: {m}"), steps))
         }
-        Err(SolveError::Failed(m)) => Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, m)),
+        Err((SolveError::Failed(m), steps)) => Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, m, steps)),
     }
 }
 

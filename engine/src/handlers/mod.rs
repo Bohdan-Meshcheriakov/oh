@@ -1,5 +1,6 @@
 use anyhow::{Result, bail};
 
+pub mod aspects;
 pub mod calc;
 pub mod facts;
 pub mod math;
@@ -16,20 +17,26 @@ pub fn fast_path(handler: Option<&str>, text: &str) -> Option<String> {
     }
 }
 
+pub type Gen<'a> = &'a dyn Fn(&str) -> Result<String>;
+
+pub fn no_gen(_: &str) -> Result<String> {
+    bail!("no answer model")
+}
+
 pub fn usable(handler: Option<&str>, output: &str) -> bool {
     match handler {
         Some("weather") => true,
         Some("news") => news::parse(output).is_ok(),
         Some("facts") => facts::parse(output).is_ok(),
-        _ => finish(handler, output).is_ok(),
+        _ => finish(handler, output, "", &no_gen).is_ok(),
     }
 }
 
-pub fn finish(handler: Option<&str>, output: &str) -> Result<String> {
+pub fn finish(handler: Option<&str>, output: &str, text: &str, generate: Gen) -> Result<String> {
     match handler {
         Some("math") => math::eval(output),
         Some("weather") => weather::finish(output),
-        Some("facts") => facts::finish(output),
+        Some("facts") => facts::finish(output, text, generate),
         Some("news") => news::finish(output),
         None | Some("echo") => Ok(output.trim().to_string()),
         Some(h) => bail!("unknown handler {h}"),
@@ -46,7 +53,8 @@ pub fn failure(handler: Option<&str>, e: &anyhow::Error) -> String {
 pub fn display(handler: Option<&str>, output: &str, result: &str) -> String {
     match handler {
         Some("math") => format!("{} = {result}", math::pretty(output)),
-        Some("weather") | Some("facts") | Some("news") => result.to_string(),
+        Some("facts") => facts::display(result),
+        Some("weather") | Some("news") => result.to_string(),
         _ if output.trim() == result => result.to_string(),
         _ => format!("{} = {result}", output.trim()),
     }

@@ -25,6 +25,10 @@ pub struct Service {
     pub system: Option<String>,
     #[serde(default)]
     pub examples: Vec<(String, String)>,
+    pub answer_model: Option<String>,
+    pub answer_system: Option<String>,
+    #[serde(default = "default_answer_tokens")]
+    pub answer_max_tokens: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -37,6 +41,10 @@ pub enum Constraint {
 
 fn default_max_tokens() -> usize {
     48
+}
+
+fn default_answer_tokens() -> usize {
+    64
 }
 
 impl Config {
