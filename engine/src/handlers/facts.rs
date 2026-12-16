@@ -195,6 +195,16 @@ fn keys(title: &str) -> Vec<String> {
     out
 }
 
+fn is_disambiguation(lead: &str) -> bool {
+    let first = lead.lines().next().unwrap_or("").trim_end();
+    first.ends_with("refers to:") || first.ends_with("refer to:") || first.contains("may refer to")
+}
+
+fn is_primary(title: &str, key: &str) -> bool {
+    let full = fold(title);
+    full == key || full.strip_prefix("the ") == Some(key)
+}
+
 struct Fields {
     title: Field,
     key: Field,
@@ -276,8 +286,9 @@ impl Store {
             let q = TermQuery::new(Term::from_field_text(self.f.key, k), IndexRecordOption::Basic);
             let hits = s.search(&q, &TopDocs::with_limit(20).order_by_score())?;
             let mut leads = hits.into_iter().map(|(_, a)| self.lead_at(&s, a)).collect::<Result<Vec<_>>>()?;
+            leads.retain(|l| !is_disambiguation(&l.lead));
             if !leads.is_empty() {
-                leads.sort_by_key(|l| l.rank);
+                leads.sort_by_key(|l| (!is_primary(&l.title, k), l.rank));
                 return Ok(leads);
             }
         }
@@ -437,7 +448,25 @@ fn hop(store: &Store, hits: &mut Vec<Hit>, aspect: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn gather(topic: &str, aspect: &str) -> Result<Vec<Hit>> {
+pub fn candidates(output: &str) -> Result<Vec<(String, String)>> {
+    let (topic, _) = parse(output)?;
+    let Some(s) = store() else { return Ok(Vec::new()) };
+    let found = s.exact(&topic)?;
+    if found.len() < 2 {
+        return Ok(Vec::new());
+    }
+    Ok(found
+        .into_iter()
+        .take(8)
+        .map(|l| {
+            let first = sentences(&l.lead).into_iter().next().unwrap_or_default();
+            let desc: String = first.chars().take(200).collect();
+            (l.title, desc)
+        })
+        .collect())
+}
+
+pub fn gather(topic: &str, aspect: &str, prefer: Option<&str>) -> Result<Vec<Hit>> {
     let mut hits = Vec::new();
     let mut exact = false;
     let t = std::time::Instant::now();
@@ -445,7 +474,14 @@ pub fn gather(topic: &str, aspect: &str) -> Result<Vec<Hit>> {
         Some(s) => {
             trace!("local index open ({})", trace::human(t.elapsed()));
             let t = std::time::Instant::now();
-            for l in s.exact(topic)?.into_iter().take(CONTEXTS) {
+            let mut found = s.exact(topic)?;
+            if let Some(p) = prefer
+                && let Some(i) = found.iter().position(|l| l.title == p)
+            {
+                let l = found.remove(i);
+                found.insert(0, l);
+            }
+            for l in found.into_iter().take(CONTEXTS) {
                 exact = true;
                 let how = format!("exact title, rank {}", l.rank);
                 push(&mut hits, l, how, true);
@@ -1403,10 +1439,10 @@ pub fn display(result: &str) -> String {
     }
 }
 
-pub fn finish(output: &str, question: &str, generate: super::Gen) -> Result<String> {
+pub fn finish(output: &str, question: &str, generate: super::Gen, prefer: Option<&str>) -> Result<String> {
     let (topic, aspect) = parse(output)?;
     trace!("query: topic {topic:?}, aspect {aspect}");
-    let hits = gather(&topic, &aspect)?;
+    let hits = gather(&topic, &aspect, prefer)?;
     if hits.is_empty() {
         bail!("No Wikipedia article for {topic:?}");
     }
@@ -1559,9 +1595,13 @@ mod tests {
             Lead { title: "Einstein–Rosen bridge".into(), lead: "A wormhole.".into(), rank: 900, ..Default::default() },
             Lead { title: "The Beatles".into(), lead: "The Beatles were a rock band.".into(), rank: 20, ..Default::default() },
             Lead { title: "Maatrubhumi: May War Rest in Peace".into(), lead: "A film.".into(), rank: 30, ..Default::default() },
+            Lead { title: "Dracula (2025 French film)".into(), lead: "Dracula is a 2025 film.".into(), rank: 40, ..Default::default() },
+            Lead { title: "Dracula".into(), lead: "Dracula is an 1897 novel.".into(), rank: 60, ..Default::default() },
+            Lead { title: "Mercury".into(), lead: "Mercury most commonly refers to:\nMercury (planet), the closest planet to the Sun".into(), rank: 1, ..Default::default() },
         ];
         let (s, n) = Store::build(&d, leads.into_iter()).unwrap();
-        assert_eq!(n, 7);
+        assert_eq!(n, 10);
+        assert_eq!(s.find("dracula").unwrap().map(|l| l.title).unwrap_or_default(), "Dracula");
         let t = |q: &str| s.find(q).unwrap().map(|l| l.title).unwrap_or_default();
         assert_eq!(t("australia"), "Australia");
         assert_eq!(t("Mercury"), "Mercury (planet)");

@@ -182,6 +182,18 @@ async fn route_and_solve(
     opts: &Opts,
     trace: &mut log::Trace,
 ) -> Result<Outcome> {
+    let facts = config
+        .services
+        .iter()
+        .find(|s| !s.planned && s.handler.as_deref() == Some("facts") && service.as_ref().is_none_or(|n| n == &s.name))
+        .map(|s| s.name.clone());
+    let warm = facts.is_some() && daemon::health(&reqwest::Client::new()).await.is_some();
+    let pick = facts.clone().filter(|_| warm).map(|f| {
+        let text = text.to_string();
+        let timeout = opts.jev_timeout;
+        let begun = std::time::Instant::now();
+        tokio::spawn(async move { disambiguate(&f, &text, timeout, begun, true).await })
+    });
     let (name, prob) = match service {
         Some(s) => {
             trace.routed = Some("direct".into());
@@ -202,6 +214,34 @@ async fn route_and_solve(
     };
     trace.choice = Some(name.clone());
     trace.prob = Some(prob);
+    let is_facts = facts.as_deref() == Some(name.as_str()) && prob >= min_prob;
+    let picked = match pick {
+        Some(h) if is_facts => tokio::time::timeout(opts.jev_timeout, h).await.ok().and_then(|r| r.ok()),
+        Some(h) => {
+            h.abort();
+            None
+        }
+        None if is_facts => Some(disambiguate(&name, text, opts.jev_timeout, std::time::Instant::now(), false).await),
+        None => None,
+    };
+    let prefer = match picked {
+        Some(Ok(Some((ranked, step)))) => {
+            trace.steps.push(step);
+            let close = close_calls(&ranked);
+            if opts.interactive && close.len() >= 2 {
+                let title = ask_which(&close)?;
+                trace.steps.push(format!("you picked {title:?}"));
+                Some(title)
+            } else {
+                ranked.into_iter().next().map(|(t, _, _)| t)
+            }
+        }
+        Some(Err(e)) => {
+            trace.steps.push(format!("jev disambiguation skipped: {e:#}"));
+            None
+        }
+        _ => None,
+    };
     if name == NONE || prob < min_prob {
         return Ok(Outcome::NoMatch);
     }
@@ -220,12 +260,75 @@ async fn route_and_solve(
         here::pick(String::new()).await?;
     }
     let client = reqwest::Client::new();
-    let r = daemon::solve(&client, &name, text, opts.solve_timeout, opts.trace, &mut trace.steps).await?;
+    let r = daemon::solve(&client, &name, text, prefer.as_deref(), opts.solve_timeout, opts.trace, &mut trace.steps).await?;
     trace.service_ms = Some(r.ms as u64);
     trace.via = Some(r.via.clone());
     trace.output = Some(r.output.clone());
     trace.result = Some(r.result.clone());
     Ok(Outcome::Answer(r))
+}
+
+async fn disambiguate(
+    service: &str,
+    text: &str,
+    timeout: Duration,
+    begun: std::time::Instant,
+    parallel: bool,
+) -> Result<Option<(Vec<(String, String, f64)>, String)>> {
+    let client = reqwest::Client::new();
+    let c = daemon::candidates(&client, service, text, Duration::from_secs(5)).await?;
+    if c.options.len() < 2 {
+        return Ok(None);
+    }
+    let found = begun.elapsed();
+    let jev = Jev::from_env(timeout)?;
+    let state = format!("Someone asked: \"{text}\"");
+    let t = std::time::Instant::now();
+    let probs = jev.rank(&state, "Which Wikipedia article is the question about", &c.options).await?;
+    let mut ranked: Vec<(String, String, f64)> = c.options.into_iter().zip(probs).map(|((t, d), p)| (t, d, p)).collect();
+    ranked.sort_by(|a, b| b.2.total_cmp(&a.2));
+    if ranked.is_empty() {
+        return Ok(None);
+    }
+    let human = |d: Duration| oh_engine::trace::human(d);
+    let top: Vec<String> = ranked.iter().take(3).map(|(k, _, p)| format!("{k} {:.0}%", p * 100.0)).collect();
+    let step = format!(
+        "jev disambiguation ({}: {} titles for {} found in {}, ranked in {}): {}",
+        if parallel { "in parallel with routing" } else { "after routing" },
+        ranked.len(),
+        c.output,
+        human(found),
+        human(t.elapsed()),
+        top.join(", ")
+    );
+    Ok(Some((ranked, step)))
+}
+
+const UNSURE_BELOW: f64 = 0.75;
+const RIVAL_AT_LEAST: f64 = 0.2;
+const SHOWN_AT_LEAST: f64 = 0.15;
+
+fn close_calls(ranked: &[(String, String, f64)]) -> Vec<(String, String)> {
+    match ranked {
+        [a, b, ..] if a.2 < UNSURE_BELOW && b.2 >= RIVAL_AT_LEAST => ranked
+            .iter()
+            .take(3)
+            .filter(|r| r.2 >= SHOWN_AT_LEAST)
+            .map(|(t, d, _)| (t.clone(), d.clone()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn ask_which(options: &[(String, String)]) -> Result<String> {
+    for (i, (title, desc)) in options.iter().enumerate() {
+        let hint = if title.ends_with(')') { String::new() } else { ui::dim(&format!("  {}", short(desc, 60))) };
+        eprintln!("  {}  {title}{hint}", i + 1);
+    }
+    Ok(match ui::choose("", options.len(), false, false)? {
+        ui::Picked::Num(n) => options[n - 1].0.clone(),
+        _ => options[0].0.clone(),
+    })
 }
 
 fn outcome_label(o: &Result<Outcome>) -> &'static str {
@@ -606,4 +709,24 @@ fn no(arg: &str) -> Result<ExitCode> {
         _ => ui::note("  Thanks, it'll be fixed in the next training."),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(v: &[(&str, f64)]) -> Vec<(String, String, f64)> {
+        v.iter().map(|(t, p)| (t.to_string(), String::new(), *p)).collect()
+    }
+
+    #[test]
+    fn asks_only_on_close_calls() {
+        let titles = |v: Vec<(String, String)>| v.into_iter().map(|x| x.0).collect::<Vec<_>>();
+        assert_eq!(titles(close_calls(&r(&[("Georgia (country)", 0.73), ("Georgia (U.S. state)", 0.27)]))), vec!["Georgia (country)", "Georgia (U.S. state)"]);
+        assert_eq!(titles(close_calls(&r(&[("Avatar", 0.56), ("Avatar (computing)", 0.40), ("Avatar (2009 film)", 0.03)]))), vec!["Avatar", "Avatar (computing)"]);
+        assert_eq!(titles(close_calls(&r(&[("A", 0.45), ("B", 0.35), ("C", 0.18), ("D", 0.02)]))), vec!["A", "B", "C"]);
+        assert!(close_calls(&r(&[("Java (programming language)", 0.90), ("Java (software platform)", 0.06)])).is_empty());
+        assert!(close_calls(&r(&[("Mercury (element)", 0.60), ("Mercury (planet)", 0.10)])).is_empty());
+        assert!(close_calls(&r(&[("Dracula", 1.0)])).is_empty());
+    }
 }

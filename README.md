@@ -111,6 +111,7 @@ Short encyclopedia facts about well-known people, places, things and events (`ca
 - Exact fields (capital, population, currency, leaders, official language, birth and death, founding, author, dates, location) come from [Wikidata](https://www.wikidata.org/); everything else is the matching sentence from the start of the [Wikipedia](https://en.wikipedia.org/) article.
 - Answers come from a local index of ~200k articles: countries, capitals, elements, landmarks, leaders and other reference topics, plus the articles read most steadily over the last 12 months (trends and news are left out). It downloads once on the first facts question (~70 MB, `oh facts` shows it) and is built into `~/.cache/oh/facts/` in a few seconds; until then answers come from the Wikipedia API.
 - Not in the index: oh asks the Wikipedia and Wikidata APIs (~2 s), and keeps the answer 30 days.
+- Ambiguous names (`dracula`, `georgia`, `mercury`): the plain Wikipedia title wins (the novel, not the films); when several articles share the name, Jev picks the one the question means from their first sentences, while it routes the question.
 
 Text from Wikipedia is [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), Wikidata is CC0.
 

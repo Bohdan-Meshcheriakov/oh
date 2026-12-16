@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow, bail};
 use oh_engine::config::cache_dir;
-use oh_engine::{SolveRequest, SolveResponse};
+use oh_engine::{Candidates, SolveRequest, SolveResponse};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -85,11 +85,28 @@ fn spawn() -> Result<()> {
     Ok(())
 }
 
+pub async fn candidates(client: &reqwest::Client, service: &str, text: &str, timeout: Duration) -> Result<Candidates> {
+    ensure(client).await?;
+    let resp = client
+        .post(format!("http://{}/candidates/{service}", addr()))
+        .timeout(timeout)
+        .json(&SolveRequest { text: text.to_string(), trace: false, prefer: None })
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        let v: serde_json::Value = resp.json().await.unwrap_or_default();
+        bail!("{}", v.get("error").and_then(|e| e.as_str()).unwrap_or("no candidates"));
+    }
+    Ok(resp.json().await?)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn solve_once(
     client: &reqwest::Client,
     route: &str,
     service: &str,
     text: &str,
+    prefer: Option<&str>,
     timeout: Duration,
     trace: bool,
     steps: &mut Vec<String>,
@@ -97,7 +114,7 @@ async fn solve_once(
     let resp = client
         .post(format!("http://{}/{route}", addr()))
         .timeout(timeout)
-        .json(&SolveRequest { text: text.to_string(), trace })
+        .json(&SolveRequest { text: text.to_string(), trace, prefer: prefer.map(String::from) })
         .send()
         .await?;
     let status = resp.status();
@@ -121,11 +138,12 @@ pub async fn solve(
     client: &reqwest::Client,
     service: &str,
     text: &str,
+    prefer: Option<&str>,
     timeout: Duration,
     trace: bool,
     steps: &mut Vec<String>,
 ) -> Result<SolveResponse> {
-    call(client, &format!("s/{service}"), service, text, timeout, trace, steps).await
+    call(client, &format!("s/{service}"), service, text, prefer, timeout, trace, steps).await
 }
 
 pub async fn chat(
@@ -135,23 +153,25 @@ pub async fn chat(
     trace: bool,
     steps: &mut Vec<String>,
 ) -> Result<SolveResponse> {
-    call(client, "chat", "local model", text, timeout, trace, steps).await
+    call(client, "chat", "local model", text, None, timeout, trace, steps).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn call(
     client: &reqwest::Client,
     route: &str,
     service: &str,
     text: &str,
+    prefer: Option<&str>,
     timeout: Duration,
     trace: bool,
     steps: &mut Vec<String>,
 ) -> Result<SolveResponse> {
     ensure(client).await?;
-    match solve_once(client, route, service, text, timeout, trace, steps).await {
+    match solve_once(client, route, service, text, prefer, timeout, trace, steps).await {
         Err(e) if e.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_connect() || r.is_request()) => {
             ensure(client).await?;
-            solve_once(client, route, service, text, timeout, trace, steps).await
+            solve_once(client, route, service, text, prefer, timeout, trace, steps).await
         }
         Err(e) if e.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_timeout()) => Err(anyhow!(
             "{service} did not answer within {}s (model still loading? see `oh logs`, {})",

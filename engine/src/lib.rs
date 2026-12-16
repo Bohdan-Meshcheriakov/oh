@@ -30,6 +30,14 @@ pub struct SolveRequest {
     pub text: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trace: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefer: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Candidates {
+    pub output: String,
+    pub options: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,13 +176,31 @@ impl Engine {
         SolveError::ModelUnavailable(err)
     }
 
-    pub fn solve(&self, svc: &Service, text: &str) -> Result<SolveResponse, SolveError> {
+    pub fn candidates(&self, svc: &Service, text: &str) -> Result<Candidates, SolveError> {
+        if svc.handler.as_deref() != Some("facts") {
+            return Ok(Candidates::default());
+        }
+        let (output, _) = self.query(svc, text)?;
+        let options = handlers::facts::candidates(&output).map_err(|e| SolveError::Failed(format!("{e:#}")))?;
+        Ok(Candidates { output, options })
+    }
+
+    pub fn solve(&self, svc: &Service, text: &str, prefer: Option<&str>) -> Result<SolveResponse, SolveError> {
         let start = Instant::now();
         let handler = svc.handler.as_deref();
         trace!("service {} (handler {})", svc.name, handler.unwrap_or("none"));
+        let (output, via) = self.query(svc, text)?;
+        if let Some(p) = prefer {
+            trace!("jev picked article {p:?}");
+        }
+        self.finish_with(svc, text, prefer, output, via, start)
+    }
+
+    fn query(&self, svc: &Service, text: &str) -> Result<(String, &'static str), SolveError> {
+        let handler = svc.handler.as_deref();
         let t = Instant::now();
         let fast = handlers::fast_path(handler, text).filter(|o| handlers::usable(handler, o));
-        let (output, via) = match fast {
+        Ok(match fast {
             Some(o) => {
                 trace!("rules matched: {o} ({})", trace::human(t.elapsed()));
                 (o, "rule")
@@ -199,7 +225,11 @@ impl Engine {
                 trace!("query model {id} → {out} ({})", trace::human(t.elapsed()));
                 (out, "model")
             }
-        };
+        })
+    }
+
+    fn finish_with(&self, svc: &Service, text: &str, prefer: Option<&str>, output: String, via: &str, start: Instant) -> Result<SolveResponse, SolveError> {
+        let handler = svc.handler.as_deref();
         let generate = |user: &str| -> Result<String> {
             let id = svc.answer_model.as_deref().ok_or_else(|| anyhow!("no answer model configured"))?;
             let t = Instant::now();
@@ -213,7 +243,7 @@ impl Engine {
             trace!("answer model {id} → {:?} ({})", out.trim(), trace::human(t.elapsed()));
             Ok(out)
         };
-        let result = handlers::finish(handler, &output, text, &generate)
+        let result = handlers::finish(handler, &output, text, &generate, prefer)
             .map_err(|e| SolveError::Failed(handlers::failure(handler, &e)))?;
         let display = handlers::display(handler, &output, &result);
         Ok(SolveResponse {
@@ -369,24 +399,41 @@ async fn solve(
     if svc.planned {
         return Err(ApiError(StatusCode::CONFLICT, format!("service {name} is planned, not built yet"), Vec::new()));
     }
-    run(e, req, move |e, text| e.solve(&svc, text)).await
+    run(e, req, move |e, req| e.solve(&svc, &req.text, req.prefer.as_deref())).await
 }
 
 async fn chat(State(e): State<Arc<Engine>>, Json(req): Json<SolveRequest>) -> Result<Json<SolveResponse>, ApiError> {
     e.touch();
-    run(e, req, |e, text| e.chat(text)).await
+    run(e, req, |e, req| e.chat(&req.text)).await
+}
+
+async fn candidates(
+    State(e): State<Arc<Engine>>,
+    Path(name): Path<String>,
+    Json(req): Json<SolveRequest>,
+) -> Result<Json<Candidates>, ApiError> {
+    e.touch();
+    let svc = e
+        .config
+        .get(&name)
+        .cloned()
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("unknown service {name}"), Vec::new()))?;
+    let r = tokio::task::spawn_blocking(move || e.candidates(&svc, &req.text))
+        .await
+        .map_err(|err| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("worker failed: {err}"), Vec::new()))?;
+    r.map(Json).map_err(|err| ApiError(StatusCode::UNPROCESSABLE_ENTITY, err.to_string(), Vec::new()))
 }
 
 async fn run(
     e: Arc<Engine>,
     req: SolveRequest,
-    f: impl FnOnce(&Engine, &str) -> Result<SolveResponse, SolveError> + Send + 'static,
+    f: impl FnOnce(&Engine, &SolveRequest) -> Result<SolveResponse, SolveError> + Send + 'static,
 ) -> Result<Json<SolveResponse>, ApiError> {
     e.inflight.fetch_add(1, Ordering::Relaxed);
     let guard = Inflight(e.clone());
     let res = tokio::task::spawn_blocking(move || {
         trace::start(req.trace);
-        let r = f(&e, &req.text);
+        let r = f(&e, &req);
         let steps = trace::take();
         drop(guard);
         r.map(|mut r| {
@@ -411,6 +458,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/health", get(health))
         .route("/s/{name}", post(solve))
         .route("/chat", post(chat))
+        .route("/candidates/{name}", post(candidates))
         .route("/shutdown", post(shutdown))
         .with_state(engine)
 }
