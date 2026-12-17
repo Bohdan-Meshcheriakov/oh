@@ -5,12 +5,13 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SHOW: usize = 5;
 const SHOW_EACH: usize = 3;
 const MAX_TITLE: usize = 140;
+const MAX_AGE: u64 = 86_400;
 const TRIGGERS: [&str; 10] =
     ["news", "headlines", "headline", "happening", "happened", "latest", "updates", "update", "breaking", "going on"];
 const WORLD: [&str; 6] = ["world", "international", "global", "worldwide", "globally", "abroad"];
@@ -224,56 +225,217 @@ pub fn parse_rss(xml: &str) -> Vec<Item> {
         .collect()
 }
 
-fn lang_of(cc: &str) -> &'static str {
-    match cc {
-        "UA" => "uk",
-        "PL" => "pl",
-        "DE" | "AT" => "de",
-        "CH" => "de",
-        "FR" | "BE" => "fr",
-        "ES" | "MX" | "AR" | "CO" | "CL" | "PE" => "es",
-        "IT" => "it",
-        "PT" => "pt-PT",
-        "BR" => "pt-BR",
-        "NL" => "nl",
-        "CZ" => "cs",
-        "SK" => "sk",
-        "RO" => "ro",
-        "HU" => "hu",
-        "SE" => "sv",
-        "NO" => "no",
-        "DK" => "da",
-        "FI" => "fi",
-        "TR" => "tr",
-        "GR" => "el",
-        "RU" | "BY" | "KZ" => "ru",
-        "JP" => "ja",
-        "KR" => "ko",
-        "CN" => "zh-Hans",
-        "TW" | "HK" => "zh-Hant",
-        "IL" => "he",
-        "LT" => "lt",
-        "LV" => "lv",
-        "EE" => "et",
-        "BG" => "bg",
-        "RS" => "sr",
-        "HR" => "hr",
-        "SI" => "sl",
-        "ID" => "id",
-        "VN" => "vi",
-        "TH" => "th",
-        _ => "en",
+pub struct Lang {
+    pub code: &'static str,
+    pub name: &'static str,
+    pub native: &'static str,
+    editions: &'static [(&'static str, &'static str, &'static str)],
+}
+
+impl Lang {
+    pub fn label(&self) -> String {
+        if self.native == self.name { self.name.to_string() } else { format!("{} ({})", self.name, self.native) }
     }
 }
 
-fn edition(cc: &str) -> String {
-    let cc = if cc.is_empty() { "US" } else { cc };
+const fn lang(
+    code: &'static str,
+    name: &'static str,
+    native: &'static str,
+    editions: &'static [(&'static str, &'static str, &'static str)],
+) -> Lang {
+    Lang { code, name, native, editions }
+}
+
+pub static LANGS: [Lang; 44] = [
+    lang("en", "English", "English", &[("US", "en-US", "US:en"), ("GB", "en-GB", "GB:en"), ("IN", "en-IN", "IN:en"), ("AU", "en-AU", "AU:en"), ("CA", "en-CA", "CA:en")]),
+    lang("es", "Spanish", "Español", &[("ES", "es", "ES:es"), ("MX", "es-419", "MX:es-419"), ("AR", "es-419", "AR:es-419"), ("US", "es-419", "US:es-419")]),
+    lang("fr", "French", "Français", &[("FR", "fr", "FR:fr"), ("BE", "fr", "BE:fr"), ("CA", "fr-CA", "CA:fr"), ("CH", "fr", "CH:fr")]),
+    lang("de", "German", "Deutsch", &[("DE", "de", "DE:de"), ("AT", "de", "AT:de"), ("CH", "de", "CH:de")]),
+    lang("it", "Italian", "Italiano", &[("IT", "it", "IT:it")]),
+    lang("pt", "Portuguese", "Português", &[("BR", "pt-BR", "BR:pt-419"), ("PT", "pt-PT", "PT:pt-150")]),
+    lang("nl", "Dutch", "Nederlands", &[("NL", "nl", "NL:nl"), ("BE", "nl", "BE:nl")]),
+    lang("sv", "Swedish", "Svenska", &[("SE", "sv", "SE:sv")]),
+    lang("no", "Norwegian", "Norsk", &[("NO", "no", "NO:no")]),
+    lang("fi", "Finnish", "Suomi", &[("FI", "fi-FI", "FI:fi")]),
+    lang("pl", "Polish", "Polski", &[("PL", "pl", "PL:pl")]),
+    lang("cs", "Czech", "Čeština", &[("CZ", "cs", "CZ:cs")]),
+    lang("sk", "Slovak", "Slovenčina", &[("SK", "sk", "SK:sk")]),
+    lang("hu", "Hungarian", "Magyar", &[("HU", "hu", "HU:hu")]),
+    lang("ro", "Romanian", "Română", &[("RO", "ro", "RO:ro")]),
+    lang("bg", "Bulgarian", "Български", &[("BG", "bg", "BG:bg")]),
+    lang("sr", "Serbian", "Српски", &[("RS", "sr", "RS:sr")]),
+    lang("sl", "Slovenian", "Slovenščina", &[("SI", "sl", "SI:sl")]),
+    lang("lt", "Lithuanian", "Lietuvių", &[("LT", "lt", "LT:lt")]),
+    lang("lv", "Latvian", "Latviešu", &[("LV", "lv", "LV:lv")]),
+    lang("et", "Estonian", "Eesti", &[("EE", "et-EE", "EE:et")]),
+    lang("el", "Greek", "Ελληνικά", &[("GR", "el", "GR:el")]),
+    lang("tr", "Turkish", "Türkçe", &[("TR", "tr", "TR:tr")]),
+    lang("uk", "Ukrainian", "Українська", &[("UA", "uk", "UA:uk")]),
+    lang("ru", "Russian", "Русский", &[("RU", "ru", "RU:ru"), ("UA", "ru", "UA:ru")]),
+    lang("he", "Hebrew", "עברית", &[("IL", "he", "IL:he")]),
+    lang("ar", "Arabic", "العربية", &[("EG", "ar", "EG:ar"), ("SA", "ar", "SA:ar"), ("AE", "ar", "AE:ar"), ("LB", "ar", "LB:ar")]),
+    lang("hi", "Hindi", "हिन्दी", &[("IN", "hi", "IN:hi")]),
+    lang("bn", "Bengali", "বাংলা", &[("BD", "bn", "BD:bn"), ("IN", "bn", "IN:bn")]),
+    lang("ta", "Tamil", "தமிழ்", &[("IN", "ta", "IN:ta")]),
+    lang("te", "Telugu", "తెలుగు", &[("IN", "te", "IN:te")]),
+    lang("ml", "Malayalam", "മലയാളം", &[("IN", "ml", "IN:ml")]),
+    lang("mr", "Marathi", "मराठी", &[("IN", "mr", "IN:mr")]),
+    lang("gu", "Gujarati", "ગુજરાતી", &[("IN", "gu-IN", "IN:gu")]),
+    lang("ja", "Japanese", "日本語", &[("JP", "ja", "JP:ja")]),
+    lang("ko", "Korean", "한국어", &[("KR", "ko", "KR:ko")]),
+    lang("zh-Hans", "Chinese (Simplified)", "简体中文", &[("CN", "zh-CN", "CN:zh-Hans")]),
+    lang("zh-Hant", "Chinese (Traditional)", "繁體中文", &[("TW", "zh-TW", "TW:zh-Hant"), ("HK", "zh-HK", "HK:zh-Hant")]),
+    lang("id", "Indonesian", "Bahasa Indonesia", &[("ID", "id", "ID:id")]),
+    lang("ms", "Malay", "Bahasa Melayu", &[("MY", "ms-MY", "MY:ms")]),
+    lang("vi", "Vietnamese", "Tiếng Việt", &[("VN", "vi", "VN:vi")]),
+    lang("th", "Thai", "ไทย", &[("TH", "th", "TH:th")]),
+    lang("fil", "Filipino", "Filipino", &[]),
+    lang("da", "Danish", "Dansk", &[]),
+];
+
+const LATAM: [&str; 18] = ["MX", "AR", "CO", "CL", "PE", "VE", "EC", "GT", "CU", "BO", "DO", "HN", "PY", "SV", "NI", "CR", "PA", "UY"];
+
+pub fn lang_by_code(code: &str) -> Option<&'static Lang> {
+    LANGS.iter().find(|l| l.code.eq_ignore_ascii_case(code) && !l.editions.is_empty())
+}
+
+fn normalize_code(raw: &str, cc: &str) -> String {
+    let lower = raw.to_lowercase();
+    let base = lower.split('-').next().unwrap_or("");
+    match base {
+        "zh" if lower.contains("tw") || lower.contains("hk") || matches!(cc, "TW" | "HK" | "MO") => "zh-Hant".into(),
+        "zh" => "zh-Hans".into(),
+        "nb" | "nn" => "no".into(),
+        "iw" => "he".into(),
+        "in" => "id".into(),
+        b => b.to_string(),
+    }
+}
+
+pub fn languages_for(cc: &str) -> Vec<&'static Lang> {
+    let mut out: Vec<&'static Lang> = Vec::new();
+    for raw in geo::country_languages(cc) {
+        if let Some(l) = lang_by_code(&normalize_code(&raw, cc))
+            && !out.iter().any(|x| x.code == l.code)
+            && out.len() < 8
+        {
+            out.push(l);
+        }
+    }
+    if let Some(en) = lang_by_code("en")
+        && !out.iter().any(|x| x.code == "en")
+    {
+        out.push(en);
+    }
+    out
+}
+
+pub fn find_langs(query: &str) -> Vec<&'static Lang> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let hit = |l: &&Lang| {
+        let (n, v) = (l.name.to_lowercase(), l.native.to_lowercase());
+        n.starts_with(&q) || v.starts_with(&q) || l.code.eq_ignore_ascii_case(&q) || (q.len() >= 3 && (n.contains(&q) || v.contains(&q)))
+    };
+    LANGS.iter().filter(|l| !l.editions.is_empty()).filter(hit).take(8).collect()
+}
+
+pub fn unsupported(query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    LANGS.iter().any(|l| l.editions.is_empty() && (l.name.to_lowercase().starts_with(&q) || l.native.to_lowercase().starts_with(&q)))
+}
+
+pub const SECTIONS: [(&str, &str); 6] = [
+    ("Business", "BUSINESS"),
+    ("Technology", "TECHNOLOGY"),
+    ("Science", "SCIENCE"),
+    ("Health", "HEALTH"),
+    ("Sports", "SPORTS"),
+    ("Entertainment", "ENTERTAINMENT"),
+];
+
+const INTERESTS: [&str; 44] = [
+    "AI", "Apple", "Bitcoin", "Books", "Cars", "Climate", "Crypto", "Cybersecurity", "Economy", "Education", "Elections",
+    "Energy", "Fashion", "Food", "Football", "Formula 1", "Gaming", "Google", "Linux", "Medicine", "Microsoft",
+    "Movies", "Music", "Nvidia", "Open source", "OpenAI", "Politics", "Programming", "Real estate", "Rust", "Smartphones",
+    "Space", "SpaceX", "Startups", "Stock market", "Tennis", "Tesla", "Travel", "Basketball", "War in Ukraine",
+    "Middle East", "Art", "History", "Weather",
+];
+
+pub fn suggest(query: &str) -> Vec<String> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let all = SECTIONS.iter().map(|(n, _)| *n).chain(INTERESTS.iter().copied());
+    let mut starts: Vec<&str> = Vec::new();
+    let mut inside: Vec<&str> = Vec::new();
+    for t in all {
+        let l = t.to_lowercase();
+        if l.starts_with(&q) || l.split_whitespace().any(|w| w.starts_with(&q)) {
+            starts.push(t);
+        } else if q.len() >= 3 && l.contains(&q) {
+            inside.push(t);
+        }
+    }
+    starts.into_iter().chain(inside).take(5).map(String::from).collect()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Prefs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+    #[serde(default)]
+    pub topics: Vec<String>,
+}
+
+pub fn prefs_path() -> PathBuf {
+    crate::config::config_dir().join("news.json")
+}
+
+pub fn prefs() -> Option<Prefs> {
+    serde_json::from_str(&std::fs::read_to_string(prefs_path()).ok()?).ok()
+}
+
+pub fn save_prefs(p: &Prefs) -> Result<()> {
+    let path = prefs_path();
+    std::fs::create_dir_all(path.parent().unwrap_or(&crate::config::config_dir()))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(p)?)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+pub fn default_lang(cc: &str) -> &'static str {
+    languages_for(cc).first().map(|l| l.code).unwrap_or("en")
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edition {
+    pub lang: &'static str,
+    pub cc: &'static str,
+    query: String,
+}
+
+pub fn edition_for(code: &str, cc: &str) -> Edition {
+    let l = lang_by_code(code).or_else(|| lang_by_code("en")).unwrap_or(&LANGS[0]);
+    let (ecc, hl, ceid) = l
+        .editions
+        .iter()
+        .find(|e| e.0 == cc)
+        .or_else(|| (l.code == "es" && LATAM.contains(&cc)).then(|| &l.editions[1]))
+        .unwrap_or(&l.editions[0]);
+    Edition { lang: l.code, cc: ecc, query: format!("hl={hl}&gl={ecc}&ceid={ceid}") }
+}
+
+fn user_edition() -> Edition {
+    let cc = home().map(|p| p.cc).unwrap_or_else(|| "US".into());
     let forced = std::env::var("OH_NEWS_LANG").ok().filter(|l| !l.is_empty() && l != "local");
-    let lang = forced.unwrap_or_else(|| lang_of(cc).to_string());
-    let hl = if lang == "en" { format!("en-{cc}") } else { lang.clone() };
-    let base = lang.split('-').next().unwrap_or("en");
-    let base = if lang.starts_with("zh") { lang.as_str() } else { base };
-    format!("hl={hl}&gl={cc}&ceid={cc}:{base}")
+    let code = forced.or_else(|| prefs().and_then(|p| p.lang)).unwrap_or_else(|| default_lang(&cc).to_string());
+    edition_for(&code, &cc)
 }
 
 fn gnews_base() -> String {
@@ -291,7 +453,8 @@ fn enc(s: &str) -> String {
 }
 
 fn google(path_and_query: &str) -> Result<Vec<Item>> {
-    let items = parse_rss(&get(&format!("{}{path_and_query}", gnews_base()), 4)?);
+    let url = format!("{}{path_and_query}", gnews_base());
+    let items = parse_rss(&get(&url, 8).or_else(|_| get(&url, 8))?);
     if items.is_empty() {
         bail!("no headlines");
     }
@@ -358,27 +521,15 @@ fn gdelt(topic: &str) -> Result<Vec<Item>> {
     Ok(items)
 }
 
+pub fn home_country() -> String {
+    home().map(|p| p.cc).unwrap_or_else(|| "US".into())
+}
+
 fn home() -> Option<Place> {
     geo::home_place().or_else(|| {
         let tz = geo::system_tz()?;
         geo::index().ok()?.biggest_in_tz(&tz).cloned()
     })
-}
-
-fn non_latin(s: &str) -> bool {
-    s.chars().any(|c| c.is_alphabetic() && !c.is_ascii() && !('\u{00C0}'..='\u{024F}').contains(&c))
-}
-
-fn place_of(topic: &str) -> Option<Place> {
-    let idx = geo::index().ok()?;
-    let found = idx.exact(topic);
-    let top = geo::prefer(&found, home().as_ref())?;
-    (top.pop >= 100_000).then(|| top.clone())
-}
-
-fn country_of(topic: &str) -> Option<String> {
-    let idx = geo::index().ok()?;
-    idx.country_code(topic)
 }
 
 struct Feed {
@@ -388,42 +539,49 @@ struct Feed {
     ttl: u64,
 }
 
-fn world() -> Feed {
-    let ed = "hl=en-US&gl=US&ceid=US:en";
+fn slug(s: &str) -> String {
+    s.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).take(60).collect()
+}
+
+fn world(ed: &Edition) -> Feed {
+    let q = ed.query.clone();
+    let english = ed.lang == "en";
     Feed {
-        key: "world".into(),
+        key: format!("world-{}", ed.query),
         label: "World".into(),
-        fetch: Box::new(move || google(&format!("/headlines/section/topic/WORLD?{ed}")).or_else(|_| wikipedia_itn())),
+        fetch: Box::new(move || {
+            google(&format!("/headlines/section/topic/WORLD?{q}")).or_else(|e| if english { wikipedia_itn() } else { Err(e) })
+        }),
         ttl: ttl(),
     }
 }
 
-fn local() -> Result<Feed> {
+fn local(ed: &Edition) -> Result<Feed> {
     let p = home().ok_or_else(|| anyhow!("Set your location with `oh here` for local news"))?;
-    Ok(city(&p))
+    Ok(city(&p, ed))
 }
-
-const FRESH: u64 = 3 * 86_400;
 
 fn recent(items: &[Item], now: u64) -> usize {
-    items.iter().filter(|i| i.at.is_some_and(|a| now.saturating_sub(a) < FRESH)).count()
+    items.iter().filter(|i| i.at.is_some_and(|a| now.saturating_sub(a) < MAX_AGE)).count()
 }
 
-fn city(p: &Place) -> Feed {
-    let ed = edition(&p.cc);
+fn city(p: &Place, ed: &Edition) -> Feed {
+    let q = ed.query.clone();
     let name = p.name.clone();
-    let ed2 = ed.clone();
-    let label = format!("{}, {}", p.name, p.country);
+    let home_edition = ed.cc == p.cc;
     Feed {
-        key: format!("city-{}-{ed}", p.id),
-        label,
+        key: format!("city-{}-{}", p.id, ed.query),
+        label: format!("{}, {}", p.name, p.country),
         fetch: Box::new(move || {
-            let mut items = google(&format!("/headlines/section/geo/{}?{ed2}", enc(&name))).unwrap_or_default();
-            if recent(&items, now_secs()) < 3 {
-                items.extend(google(&format!("/search?q={}+when:2d&{ed2}", enc(&name))).unwrap_or_default());
+            let mut items = Vec::new();
+            if home_edition {
+                items.extend(google(&format!("/headlines/section/geo/{}?{q}", enc(&name))).unwrap_or_default());
             }
             if recent(&items, now_secs()) < 3 {
-                items.extend(google(&format!("?{ed2}")).unwrap_or_default());
+                items.extend(google(&format!("/search?q={}+when:1d&{q}", enc(&name))).unwrap_or_default());
+            }
+            if home_edition && recent(&items, now_secs()) < 3 {
+                items.extend(google(&format!("?{q}")).unwrap_or_default());
             }
             if items.is_empty() {
                 bail!("no headlines");
@@ -434,37 +592,40 @@ fn city(p: &Place) -> Feed {
     }
 }
 
-fn country(cc: &str, label: &str) -> Feed {
-    let ed = edition(cc);
-    let ed2 = ed.clone();
+fn topic(t: &str, ed: &Edition) -> Feed {
+    let q = ed.query.clone();
+    let section = SECTIONS.iter().find(|(n, _)| n.eq_ignore_ascii_case(t.trim())).map(|(_, id)| *id);
+    let text = t.trim().to_string();
+    let english = ed.lang == "en";
     Feed {
-        key: format!("country-{cc}-{ed}"),
-        label: label.to_string(),
-        fetch: Box::new(move || google(&format!("?{ed2}"))),
+        key: format!("topic-{}-{}", slug(t), ed.query),
+        label: text.clone(),
+        fetch: Box::new(move || match section {
+            Some(id) => google(&format!("/headlines/section/topic/{id}?{q}")),
+            None => google(&format!("/search?q={}+when:1d&{q}", enc(&text))).or_else(|e| if english { gdelt(&text) } else { Err(e) }),
+        }),
         ttl: ttl(),
     }
 }
 
-fn about(topic: &str) -> Feed {
-    let cc = if non_latin(topic) { home().map(|p| p.cc).unwrap_or_else(|| "US".into()) } else { "US".into() };
-    let ed = edition(&cc);
-    let t = topic.to_string();
-    let ed2 = ed.clone();
-    let slug: String = topic.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).take(60).collect();
-    Feed {
-        key: format!("about-{slug}-{ed}"),
-        label: topic.to_string(),
-        fetch: Box::new(move || google(&format!("/search?q={}+when:2d&{ed2}", enc(&t))).or_else(|_| gdelt(&t))),
-        ttl: (ttl() / 4).max(600),
+fn page_feeds(ed: &Edition) -> Vec<(Feed, usize)> {
+    let topics = prefs().map(|p| p.topics).unwrap_or_default();
+    let each = if topics.len() > 2 { 2 } else { SHOW_EACH };
+    let mut v = Vec::new();
+    if let Ok(f) = local(ed) {
+        v.push((f, SHOW_EACH));
     }
+    v.push((world(ed), SHOW_EACH));
+    for t in &topics {
+        v.push((topic(t, ed), each));
+    }
+    v
 }
 
 fn cache_path(key: &str) -> PathBuf {
     let k: String = key.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
     cache_dir().join("news").join(format!("{k}.json"))
 }
-
-static REFRESHING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 fn store(key: &str, items: &[Item]) {
     let p = cache_path(key);
@@ -485,25 +646,20 @@ fn refresh(f: &Feed) -> Result<Vec<Item>> {
     Ok(items)
 }
 
-fn items(f: Feed) -> Result<(Vec<Item>, u64)> {
-    let cached = std::fs::read_to_string(cache_path(&f.key)).ok().and_then(|s| serde_json::from_str::<Cached>(&s).ok());
+fn read_cache(key: &str) -> Option<Cached> {
+    serde_json::from_str::<Cached>(&std::fs::read_to_string(cache_path(key)).ok()?).ok()
+}
+
+fn items(f: &Feed) -> Result<Vec<Item>> {
     let now = now_secs();
-    match cached {
-        Some(c) if now.saturating_sub(c.at) < f.ttl => Ok((c.items, c.at)),
-        Some(c) => {
-            let key = f.key.clone();
-            let fresh = REFRESHING.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone());
-            if fresh {
-                std::thread::spawn(move || {
-                    if let Err(e) = refresh(&f) {
-                        eprintln!("oh: news refresh {key}: {e:#}");
-                    }
-                    REFRESHING.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
-                });
+    match read_cache(&f.key) {
+        Some(c) if now.saturating_sub(c.at) < f.ttl => Ok(c.items),
+        stale => {
+            if stale.is_some() {
+                let _ = std::fs::remove_file(cache_path(&f.key));
             }
-            Ok((c.items, c.at))
+            refresh(f).with_context(|| format!("No news for {} right now", f.label))
         }
-        None => Ok((refresh(&f).with_context(|| format!("No news for {} right now", f.label))?, now)),
     }
 }
 
@@ -530,8 +686,7 @@ fn shorten(s: &str) -> String {
 pub fn render(label: &str, items: &[Item], n: usize, now: u64) -> String {
     let mut seen = HashSet::new();
     let mut out = vec![format!("{label}:")];
-    let keep_old = recent(items, now) < 2;
-    for it in items.iter().filter(|i| keep_old || i.at.is_none_or(|a| now.saturating_sub(a) < FRESH)) {
+    for it in items.iter().filter(|i| i.at.is_none_or(|a| now.saturating_sub(a) < MAX_AGE)) {
         if out.len() > n {
             break;
         }
@@ -549,36 +704,39 @@ pub fn render(label: &str, items: &[Item], n: usize, now: u64) -> String {
     out.join("\n")
 }
 
-fn section(f: Feed, n: usize) -> Result<String> {
-    let label = f.label.clone();
-    let (items, _) = items(f)?;
-    Ok(render(&label, &items, n, now_secs()))
+fn section(f: &Feed, n: usize) -> Result<String> {
+    let items = items(f)?;
+    let out = render(&f.label, &items, n, now_secs());
+    if !out.contains('\n') {
+        bail!("No fresh news for {} right now", f.label);
+    }
+    Ok(out)
+}
+
+fn page(ed: &Edition) -> Result<String> {
+    let feeds = page_feeds(ed);
+    let parts: Vec<Result<String>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = feeds.iter().map(|(f, n)| sc.spawn(move || section(f, *n))).collect();
+        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("news fetch crashed")))).collect()
+    });
+    let ok: Vec<String> = parts.iter().filter_map(|p| p.as_ref().ok().cloned()).collect();
+    if ok.is_empty() {
+        return Err(parts.into_iter().find_map(|p| p.err()).unwrap_or_else(|| anyhow!("No news right now")));
+    }
+    Ok(ok.join("\n\n"))
 }
 
 pub fn finish(output: &str) -> Result<String> {
+    let ed = user_edition();
     match parse(output)? {
-        Scope::World => section(world(), SHOW),
-        Scope::Local => section(local()?, SHOW),
-        Scope::All => {
-            let mut parts = Vec::new();
-            if let Ok(f) = local() {
-                parts.push(section(f, SHOW_EACH));
-            }
-            parts.push(section(world(), if parts.is_empty() { SHOW } else { SHOW_EACH }));
-            let ok: Vec<String> = parts.iter().filter_map(|p| p.as_ref().ok().cloned()).collect();
-            if ok.is_empty() {
-                return Err(parts.into_iter().find_map(|p| p.err()).unwrap_or_else(|| anyhow!("No news right now")));
-            }
-            Ok(ok.join("\n\n"))
-        }
+        Scope::All | Scope::World | Scope::Local => page(&ed),
         Scope::About(t) => {
-            if let Some(cc) = country_of(&t) {
-                return section(country(&cc, &title_case(&t)), SHOW);
-            }
-            if let Some(p) = place_of(&t) {
-                return section(city(&p), SHOW);
-            }
-            section(about(&t), SHOW)
+            let label = title_case(&t);
+            let mut f = topic(&t, &ed);
+            f.label = label;
+            f.ttl = (ttl() / 4).max(600);
+            f.key = format!("about-{}-{}", slug(&t), ed.query);
+            section(&f, SHOW)
         }
     }
 }
@@ -593,10 +751,36 @@ fn title_case(s: &str) -> String {
         .join(" ")
 }
 
-pub fn prefetch() {
-    let _ = items(world());
-    if let Ok(f) = local() {
-        let _ = items(f);
+fn prune() {
+    let now = now_secs();
+    let Ok(rd) = std::fs::read_dir(cache_dir().join("news")) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let old = std::fs::read_to_string(&p)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Cached>(&s).ok())
+            .is_none_or(|c| now.saturating_sub(c.at) >= ttl());
+        if old {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+}
+
+const RECHECK: Duration = Duration::from_secs(300);
+
+pub fn keep_fresh() {
+    loop {
+        let ed = user_edition();
+        let soon = ttl().saturating_sub(RECHECK.as_secs() * 2);
+        let now = now_secs();
+        for (f, _) in page_feeds(&ed) {
+            let due = read_cache(&f.key).is_none_or(|c| now.saturating_sub(c.at) >= soon);
+            if due && let Err(e) = refresh(&f) {
+                eprintln!("oh: news refresh {}: {e:#}", f.label);
+            }
+        }
+        prune();
+        std::thread::sleep(RECHECK);
     }
 }
 
@@ -665,9 +849,30 @@ mod tests {
 
     #[test]
     fn editions() {
-        unsafe { std::env::remove_var("OH_NEWS_LANG") };
-        assert_eq!(edition("UA"), "hl=uk&gl=UA&ceid=UA:uk");
-        assert_eq!(edition("US"), "hl=en-US&gl=US&ceid=US:en");
-        assert_eq!(edition("BR"), "hl=pt-BR&gl=BR&ceid=BR:pt");
+        assert_eq!(edition_for("uk", "UA").query, "hl=uk&gl=UA&ceid=UA:uk");
+        assert_eq!(edition_for("en", "US").query, "hl=en-US&gl=US&ceid=US:en");
+        assert_eq!(edition_for("en", "GB").query, "hl=en-GB&gl=GB&ceid=GB:en");
+        assert_eq!(edition_for("en", "UA").query, "hl=en-US&gl=US&ceid=US:en");
+        assert_eq!(edition_for("uk", "DE").query, "hl=uk&gl=UA&ceid=UA:uk");
+        assert_eq!(edition_for("pt", "BR").query, "hl=pt-BR&gl=BR&ceid=BR:pt-419");
+        assert_eq!(edition_for("es", "CO").query, "hl=es-419&gl=MX&ceid=MX:es-419");
+        assert_eq!(edition_for("zh-Hant", "HK").query, "hl=zh-HK&gl=HK&ceid=HK:zh-Hant");
+        assert_eq!(edition_for("da", "DK").lang, "en");
+    }
+
+    #[test]
+    fn languages_and_topics() {
+        assert_eq!(normalize_code("ru-UA", "UA"), "ru");
+        assert_eq!(normalize_code("zh-TW", "TW"), "zh-Hant");
+        assert_eq!(normalize_code("nb", "NO"), "no");
+        let names = |v: Vec<&Lang>| v.into_iter().map(|l| l.code).collect::<Vec<_>>();
+        assert_eq!(names(find_langs("ukr")), vec!["uk"]);
+        assert_eq!(names(find_langs("укр")), vec!["uk"]);
+        assert_eq!(names(find_langs("chinese")), vec!["zh-Hans", "zh-Hant"]);
+        assert!(find_langs("danish").is_empty());
+        assert!(unsupported("danish"));
+        assert_eq!(suggest("te"), vec!["Technology", "Tennis", "Tesla"]);
+        assert_eq!(suggest("1"), vec!["Formula 1"]);
+        assert!(suggest("").is_empty());
     }
 }

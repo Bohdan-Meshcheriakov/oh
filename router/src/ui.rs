@@ -66,9 +66,6 @@ pub fn choose(prompt: &str, max: usize, zero: bool, text: bool) -> std::io::Resu
     crossterm::terminal::disable_raw_mode()?;
     let r = r?;
     writeln!(err)?;
-    if matches!(r, Picked::Cancel) {
-        std::process::exit(130);
-    }
     Ok(r)
 }
 

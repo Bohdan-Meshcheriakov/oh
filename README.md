@@ -85,6 +85,7 @@ oh -v "add 15 and 27 then double it"
 oh -s math "half of 30"
 oh -r "2^10"
 oh services
+oh setup
 oh here
 oh llm
 oh logs
@@ -117,11 +118,12 @@ Text from Wikipedia is [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa
 
 ## News
 
-Headlines for the world, where you are, a named place or a topic (`news`, `world news`, `local news`, `what's happening in poland`, `latest on openai`): up to five, with source and age.
+`news` (or `world news`, `local news`, `headlines`) gives one page: your city, the world and every topic you follow, in your news language, with source and age. `latest on openai` or `news about bitcoin` gives one topic.
 
-- Local news uses your `oh here` city, in your country's language (`OH_NEWS_LANG=en` for English); without a saved city, the country of your time zone.
-- Sources: [Google News](https://news.google.com/) RSS; [Wikipedia "In the news"](https://en.wikipedia.org/wiki/Portal:Current_events) for world news and [GDELT](https://www.gdeltproject.org/) for topics when Google fails.
-- Headlines are kept 2 hours (`OH_NEWS_TTL_MIN`), topics 30 minutes; the background process fetches world and local news when it starts, and older headlines are shown while fresh ones download.
+- Chosen once, on the first run, after your location (`oh setup` to change): the news language, with your country's languages first, then English, or type any of the ~40 languages Google News has an edition in; then the topics you follow (type one, pick from the matches or keep what you typed, as many as you like).
+- Business, Technology, Science, Health, Sports and Entertainment come from Google News' own sections of your edition; any other topic is a search in your language.
+- Fresh only: while it runs, the background process re-fetches every section before it is 2 hours old (`OH_NEWS_TTL_MIN`) and deletes older ones; a page asked after a longer pause is fetched again (~1-2 s), never shown stale. Headlines older than a day are left out.
+- Sources: [Google News](https://news.google.com/) RSS; [Wikipedia "In the news"](https://en.wikipedia.org/wiki/Portal:Current_events) and [GDELT](https://www.gdeltproject.org/) when Google fails, in English. `OH_NEWS_LANG` overrides the language (`en`, `uk`, …).
 
 ## When oh can't answer
 
@@ -188,7 +190,7 @@ oh sends your prompt to Jev for routing. Weather sends only coordinates of a cit
 
 Settings can also live in `~/.config/oh/.env` (see `.env.example`). Key lookup order: `JEV_API_KEY`, keychain, env file. On macOS the key goes through `/usr/bin/security`, so upgrades never trigger Keychain prompts.
 
-Location: `~/.config/oh/location.json` (`oh here`). Fallback AI: `~/.config/oh/llm.json` (`oh llm`). City list and forecasts: `~/.cache/oh/geo/`, `~/.cache/oh/weather/`.
+Location: `~/.config/oh/location.json` (`oh here`). Fallback AI: `~/.config/oh/llm.json` (`oh llm`). News language and topics: `~/.config/oh/news.json` (`oh setup`). City list and forecasts: `~/.cache/oh/geo/`, `~/.cache/oh/weather/`.
 
 Logs: `~/.cache/oh/oh.log` (`oh logs`), daemon output `~/.cache/oh/serve.log`.
 

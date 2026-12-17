@@ -248,9 +248,53 @@ fn fetch(name: &str) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
+fn countries_path() -> PathBuf {
+    cache_dir().join("geo").join("countries.tsv")
+}
+
+fn save_countries(info: &str) -> Result<()> {
+    let out: String = info
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f.len() > 15).then(|| format!("{}\t{}\t{}\n", f[0], f[4], f[15]))
+        })
+        .collect();
+    if out.is_empty() {
+        bail!("GeoNames country list came back empty");
+    }
+    let p = countries_path();
+    std::fs::create_dir_all(p.parent().unwrap_or(&cache_dir()))?;
+    let tmp = p.with_extension("tsv.tmp");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, &p)?;
+    Ok(())
+}
+
+pub fn country_languages(cc: &str) -> Vec<String> {
+    let p = countries_path();
+    if !p.exists()
+        && let Err(e) = fetch("countryInfo.txt").and_then(|b| save_countries(&String::from_utf8_lossy(&b)))
+    {
+        eprintln!("oh: country list: {e:#}");
+    }
+    std::fs::read_to_string(&p)
+        .unwrap_or_default()
+        .lines()
+        .find_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f.first() == Some(&cc) && f.len() > 2).then(|| f[2].split(',').filter(|x| !x.is_empty()).map(String::from).collect())
+        })
+        .unwrap_or_default()
+}
+
 fn download() -> Result<()> {
     eprintln!("oh: downloading the GeoNames city list");
     let countries = String::from_utf8_lossy(&fetch("countryInfo.txt")?).into_owned();
+    if let Err(e) = save_countries(&countries) {
+        eprintln!("oh: country list: {e:#}");
+    }
     let admins = String::from_utf8_lossy(&fetch("admin1CodesASCII.txt")?).into_owned();
     let zipped = fetch("cities15000.zip")?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zipped)).context("open cities15000.zip")?;
