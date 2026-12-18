@@ -121,11 +121,22 @@ pub fn parse(output: &str) -> Result<Scope> {
     })
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Item {
     pub title: String,
     pub source: String,
     pub at: Option<u64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub link: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related: Vec<Related>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Related {
+    pub title: String,
+    pub source: String,
+    pub link: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -173,6 +184,11 @@ static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<item>(.*?)</it
 static TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<title>(.*?)</title>").unwrap());
 static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<pubDate>(.*?)</pubDate>").unwrap());
 static SOURCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<source[^>]*>(.*?)</source>").unwrap());
+static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<link>(.*?)</link>").unwrap());
+static DESC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<description>(.*?)</description>").unwrap());
+static ANCHOR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?s)<a href="([^"]+)"[^>]*>(.*?)</a>(?:\s|&nbsp;|\u{a0})*(?:<font[^>]*>(.*?)</font>)?"#).unwrap()
+});
 static TAGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
 
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
@@ -221,7 +237,18 @@ pub fn parse_rss(xml: &str) -> Vec<Item> {
                 title = head.trim().to_string();
             }
             let at = DATE.captures(body).and_then(|d| rfc2822(unescape(&d[1]).as_str()));
-            (!title.is_empty()).then_some(Item { title, source, at })
+            let link = LINK.captures(body).map(|l| unescape(&l[1])).unwrap_or_default();
+            let desc = DESC.captures(body).map(|d| unescape(&d[1])).unwrap_or_default();
+            let related = ANCHOR
+                .captures_iter(&desc)
+                .filter_map(|a| {
+                    let t = unescape(&TAGS.replace_all(&a[2], ""));
+                    let s = a.get(3).map(|s| unescape(&TAGS.replace_all(s.as_str(), ""))).unwrap_or_default();
+                    (!t.is_empty() && a[1].starts_with("http")).then(|| Related { title: t, source: s, link: unescape(&a[1]) })
+                })
+                .filter(|r| r.link != link)
+                .collect();
+            (!title.is_empty()).then_some(Item { title, source, at, link, related })
         })
         .collect()
 }
@@ -451,7 +478,7 @@ fn wikipedia_itn() -> Result<Vec<Item>> {
         .flatten()
         .filter_map(|n| {
             let t = TAGS.replace_all(n["story"].as_str()?, "").split_whitespace().collect::<Vec<_>>().join(" ");
-            (!t.is_empty()).then(|| Item { title: unescape(&t), source: "Wikipedia".into(), at: None })
+            (!t.is_empty()).then(|| Item { title: unescape(&t), source: "Wikipedia".into(), ..Default::default() })
         })
         .collect();
     if items.is_empty() {
@@ -491,7 +518,13 @@ fn gdelt(topic: &str) -> Result<Vec<Item>> {
                     u64::try_from(days_from_civil(y, m, d) * 86_400 + hh * 3600 + mm * 60).ok()
                 })
                 .flatten();
-            Some(Item { title: a["title"].as_str()?.to_string(), source: a["domain"].as_str().unwrap_or("").into(), at })
+            Some(Item {
+                title: a["title"].as_str()?.to_string(),
+                source: a["domain"].as_str().unwrap_or("").into(),
+                at,
+                link: a["url"].as_str().unwrap_or("").into(),
+                ..Default::default()
+            })
         })
         .collect();
     if items.is_empty() {
@@ -720,6 +753,129 @@ pub fn render(label: &str, items: &[Item], n: usize, now: u64) -> String {
     out.join("\n")
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Story {
+    pub summary: String,
+    #[serde(default)]
+    pub links: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DigestSection {
+    pub key: String,
+    pub label: String,
+    pub stories: Vec<Story>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Digest {
+    pub at: u64,
+    pub by: String,
+    pub lang: String,
+    pub sections: Vec<DigestSection>,
+}
+
+pub struct Material {
+    pub key: String,
+    pub label: String,
+    pub stories: Vec<Item>,
+}
+
+pub const DIGEST_EVERY: u64 = 4 * 3600;
+const DIGEST_SHOWN: u64 = 6 * 3600;
+
+fn digest_path() -> PathBuf {
+    cache_dir().join("news-digest.json")
+}
+
+pub fn digest() -> Option<Digest> {
+    serde_json::from_str(&std::fs::read_to_string(digest_path()).ok()?).ok()
+}
+
+pub fn save_digest(d: &Digest) -> Result<()> {
+    let p = digest_path();
+    std::fs::create_dir_all(p.parent().unwrap_or(&cache_dir()))?;
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(d)?)?;
+    std::fs::rename(&tmp, &p)?;
+    Ok(())
+}
+
+pub fn page_keys() -> Vec<String> {
+    page_feeds(&user_edition()).iter().map(|(f, _)| f.key.clone()).collect()
+}
+
+pub fn digest_due() -> bool {
+    let keys = page_keys();
+    match digest() {
+        Some(d) => {
+            now_secs().saturating_sub(d.at) >= DIGEST_EVERY
+                || keys.iter().any(|k| !d.sections.iter().any(|s| &s.key == k))
+                || d.lang != user_edition().lang
+        }
+        None => true,
+    }
+}
+
+fn fresh_items(items: &[Item], n: usize, now: u64) -> Vec<Item> {
+    let mut seen = HashSet::new();
+    items
+        .iter()
+        .filter(|i| i.at.is_none_or(|a| now.saturating_sub(a) < MAX_AGE))
+        .filter(|i| seen.insert(i.title.to_lowercase().chars().filter(|c| c.is_alphanumeric()).take(40).collect::<String>()))
+        .take(n)
+        .cloned()
+        .collect()
+}
+
+pub fn material() -> (String, Vec<Material>) {
+    let ed = user_edition();
+    let feeds = page_feeds(&ed);
+    let now = now_secs();
+    let out = std::thread::scope(|sc| {
+        let hs: Vec<_> = feeds
+            .iter()
+            .map(|(f, n)| {
+                sc.spawn(move || {
+                    let items = refresh(f).or_else(|_| items(f)).ok()?;
+                    let stories = fresh_items(&items, (*n + 2).max(5), now);
+                    (!stories.is_empty()).then(|| Material { key: f.key.clone(), label: f.label.clone(), stories })
+                })
+            })
+            .collect();
+        hs.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+    });
+    (ed.lang.to_string(), out)
+}
+
+pub fn links(it: &Item, n: usize) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let all = std::iter::once((it.source.clone(), it.link.clone())).chain(it.related.iter().map(|r| (r.source.clone(), r.link.clone())));
+    for (s, l) in all {
+        if l.is_empty() || out.iter().any(|(x, _)| x.eq_ignore_ascii_case(&s)) {
+            continue;
+        }
+        let name = if s.is_empty() { "source".to_string() } else { s };
+        out.push((name, l));
+        if out.len() >= n {
+            break;
+        }
+    }
+    out
+}
+
+fn summarized(d: &DigestSection, n: usize) -> String {
+    let mut out = vec![format!("{}:", d.label)];
+    for st in d.stories.iter().take(n) {
+        out.push(format!("• {}", st.summary.trim()));
+        if !st.links.is_empty() {
+            let l: Vec<String> = st.links.iter().map(|(name, url)| format!("[{name}]({url})")).collect();
+            out.push(format!("  {}", l.join(" · ")));
+        }
+    }
+    out.join("\n")
+}
+
 fn section(f: &Feed, n: usize) -> Result<String> {
     let items = items(f)?;
     let out = render(&f.label, &items, n, now_secs());
@@ -731,10 +887,18 @@ fn section(f: &Feed, n: usize) -> Result<String> {
 
 fn page(ed: &Edition) -> Result<String> {
     let feeds = page_feeds(ed);
+    let dg = digest().filter(|d| now_secs().saturating_sub(d.at) < DIGEST_SHOWN && d.lang == ed.lang);
+    let dg = &dg;
     let parts: Vec<Result<String>> = std::thread::scope(|sc| {
         let hs: Vec<_> = feeds
             .iter()
-            .map(|(f, n)| sc.spawn(move || section(f, *n)))
+            .map(|(f, n)| {
+                sc.spawn(move || match dg.as_ref().and_then(|d| d.sections.iter().find(|s| s.key == f.key)) {
+                    Some(s) if s.stories.is_empty() => Ok(format!("{}:\n• Nothing newsworthy in the last day", s.label)),
+                    Some(s) => Ok(summarized(s, *n)),
+                    None => section(f, *n),
+                })
+            })
             .collect();
         hs.into_iter()
             .map(|h| {
@@ -860,7 +1024,7 @@ mod tests {
         let at = items[0].at.unwrap();
         assert_eq!(render("World", &items, 5, at + 7200), "World:\n• Big thing happens — Reuters, 2h ago\n• Q&A on \"stuff\" — AP, 3h ago");
         let mut old = items.clone();
-        old.push(Item { title: "Ancient".into(), source: "X".into(), at: Some(at - 5 * 86_400) });
+        old.push(Item { title: "Ancient".into(), source: "X".into(), at: Some(at - 5 * 86_400), ..Default::default() });
         assert!(!render("W", &old, 5, at + 60).contains("Ancient"));
         let xml = r#"<item><title>Photo story - ZAXID.NET</title><source url="x">Zaxid.net</source></item>"#;
         assert_eq!(parse_rss(xml)[0].title, "Photo story");

@@ -1,4 +1,5 @@
 mod anim;
+mod background;
 mod daemon;
 mod eval;
 mod here;
@@ -6,6 +7,7 @@ mod history;
 mod jev;
 mod llm;
 mod log;
+mod refresh;
 mod secrets;
 mod settings;
 mod share;
@@ -87,6 +89,11 @@ enum Cmd {
     },
     #[command(about = "Settings in your editor: location, news language and topics, fallback AI")]
     Config,
+    #[command(about = "Refresh news summaries, exchange rates and weather now (the background job runs this hourly)")]
+    Refresh {
+        #[arg(long, help = "Refresh everything, even what is still fresh")]
+        force: bool,
+    },
     #[command(about = "Local Wikipedia data for facts: status, or build it from a leads file")]
     Facts {
         #[arg(long, help = "Build the index from a leads.jsonl(.zst) file")]
@@ -149,6 +156,7 @@ async fn dispatch(cmd: Cmd) -> Result<ExitCode> {
         Cmd::Services => services(),
         Cmd::Doctor => doctor().await,
         Cmd::Facts { build } => facts(build),
+        Cmd::Refresh { force } => refresh::run(force).await,
         Cmd::Config => settings::edit(false).await.map(|_| ExitCode::SUCCESS),
         Cmd::No { correct } => no(&correct.join(" ")),
         Cmd::Share { all, dry_run } => share::run(all, dry_run).await,
@@ -527,6 +535,7 @@ async fn ask(a: AskArgs) -> Result<ExitCode> {
         jev_attempts: 3,
         solve_timeout: Duration::from_secs(600),
     };
+    background::heal();
     if opts.interactive && service.is_none() && !settings::done() {
         settings::edit(true).await?;
     }
@@ -563,7 +572,11 @@ async fn ask(a: AskArgs) -> Result<ExitCode> {
     }
     match o? {
         Outcome::Answer(r) => {
-            println!("{}", if result_only { &r.result } else { &r.display });
+            if result_only {
+                println!("{}", r.result);
+            } else {
+                println!("{}", ui::links(&r.display));
+            }
             ui::copy(&r.result);
             Ok(ExitCode::SUCCESS)
         }
@@ -741,6 +754,7 @@ async fn doctor() -> Result<ExitCode> {
         None => "not running (starts automatically when needed)".into(),
     };
     rows.push((true, "Background".into(), daemon));
+    rows.push((background::installed(), "Refresh".into(), background::describe()));
     rows.push((true, "Location".into(), here::describe(&oh_engine::geo::home())));
     rows.push((true, "Fallback".into(), llm::describe()));
     rows.push((true, "News".into(), settings::describe()));

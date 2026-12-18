@@ -31,6 +31,7 @@ struct File {
     news_language: Option<String>,
     topics: Option<Vec<String>>,
     fallback: Option<String>,
+    background: Option<bool>,
     #[serde(skip)]
     sorted: Option<Vec<Topic>>,
 }
@@ -44,6 +45,7 @@ struct State {
     country: Option<String>,
     agents: Vec<(String, llm::Choice)>,
     fallback: String,
+    background: bool,
 }
 
 impl State {
@@ -76,7 +78,9 @@ impl State {
             Some(c) => key(&c),
             None => agents.first().map(|a| key(&a.1)).unwrap_or_else(|| "local".into()),
         };
+        let background = crate::background::installed() || !done();
         Ok(State {
+            background,
             home,
             guess,
             prefs,
@@ -136,12 +140,18 @@ impl State {
              \n\
              # Who answers what oh can't. {found}\"local\" is oh's private model: weaker, but nothing leaves your computer.\n\
              # fallback = {}\n\
-             fallback = {}\n",
+             fallback = {}\n\
+             \n\
+             # Keep news summaries, exchange rates and weather fresh in the background, hourly via {}, even when you don't use oh. false: only while oh runs.\n\
+             # background = false\n\
+             background = {}\n",
             q(&self.location()),
             q(example_lang),
             q(self.lang.name),
             q(&example_agent),
             q(&self.fallback),
+            crate::background::scheduler(),
+            self.background,
         )
     }
 }
@@ -269,11 +279,21 @@ pub async fn edit(first: bool) -> Result<()> {
     ui::ok(&format!("Location: {}", here::describe(&geo::home())));
     ui::ok(&format!("News: {}", describe()));
     ui::ok(&format!("Fallback: {}", llm::describe()));
+    ui::ok(&format!("Background refresh: {}", crate::background::describe()));
     Ok(())
 }
 
 async fn apply(s: &mut State, f: File) -> Vec<String> {
     let mut errors = Vec::new();
+    if let Some(b) = f.background
+        && b != crate::background::installed()
+    {
+        let r = if b { crate::background::install() } else { crate::background::remove() };
+        match r {
+            Ok(()) => s.background = b,
+            Err(e) => errors.push(format!("background: {e:#}")),
+        }
+    }
     if let Some(name) = f.fallback.map(|n| n.trim().to_lowercase())
         && (name != s.fallback || llm::saved().is_none())
     {
@@ -399,6 +419,7 @@ async fn check(s: &State, typed: &str) -> Option<File> {
         news_language: c.news_language,
         topics: None,
         fallback: c.fallback,
+        background: toml::from_str::<File>(typed).ok().and_then(|f| f.background).or(Some(s.background)),
         sorted: None,
     };
     let mut list: Vec<Topic> = Vec::new();

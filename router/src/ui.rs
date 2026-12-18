@@ -189,3 +189,19 @@ mod tests {
         assert_eq!(truncate("abc", 4), "abc");
     }
 }
+
+static MD_LINK: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)").unwrap());
+
+pub fn links(s: &str) -> String {
+    if !std::io::stdout().is_terminal() {
+        return s.to_string();
+    }
+    let plain = std::env::var_os("NO_COLOR").is_some();
+    MD_LINK
+        .replace_all(s, |c: &regex::Captures| {
+            let text = if plain { c[1].to_string() } else { format!("\x1b[4m{}\x1b[24m", &c[1]) };
+            format!("\x1b]8;;{}\x1b\\{text}\x1b]8;;\x1b\\", &c[2])
+        })
+        .to_string()
+}

@@ -159,6 +159,10 @@ pub fn agent() -> Option<(String, Vec<String>)> {
 }
 
 pub async fn complete(cmd: &[String], p: &str) -> Result<String> {
+    complete_within(cmd, p, TIMEOUT).await
+}
+
+pub async fn complete_within(cmd: &[String], p: &str, limit: Duration) -> Result<String> {
     let (bin, rest) = cmd
         .split_first()
         .ok_or_else(|| anyhow!("empty command in {}", path().display()))?;
@@ -170,9 +174,9 @@ pub async fn complete(cmd: &[String], p: &str) -> Result<String> {
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .output();
-    let o = tokio::time::timeout(TIMEOUT, child)
+    let o = tokio::time::timeout(limit, child)
         .await
-        .map_err(|_| anyhow!("{bin} did not answer within {}s", TIMEOUT.as_secs()))?
+        .map_err(|_| anyhow!("{bin} did not answer within {}s", limit.as_secs()))?
         .map_err(|e| anyhow!("cannot run {bin}: {e}"))?;
     let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
     if !o.status.success() || text.is_empty() {
