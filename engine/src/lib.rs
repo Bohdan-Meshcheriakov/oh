@@ -544,6 +544,9 @@ pub async fn serve(addr: &str, config: Config) -> Result<()> {
     if engine.config.services.iter().any(|s| !s.planned && s.handler.as_deref() == Some("news")) {
         std::thread::spawn(handlers::news::keep_fresh);
     }
+    if engine.config.services.iter().any(|s| !s.planned && s.handler.as_deref() == Some("convert")) {
+        std::thread::spawn(handlers::convert::keep_fresh);
+    }
     if let Some(limit) = idle_limit() {
         let e = engine.clone();
         tokio::spawn(async move {

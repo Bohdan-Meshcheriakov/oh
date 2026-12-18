@@ -258,7 +258,7 @@ fn save_countries(info: &str) -> Result<()> {
         .filter(|l| !l.starts_with('#'))
         .filter_map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
-            (f.len() > 15).then(|| format!("{}\t{}\t{}\n", f[0], f[4], f[15]))
+            (f.len() > 15).then(|| format!("{}\t{}\t{}\t{}\n", f[0], f[4], f[15], f[10]))
         })
         .collect();
     if out.is_empty() {
@@ -272,15 +272,28 @@ fn save_countries(info: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn country_languages(cc: &str) -> Vec<String> {
+fn countries() -> String {
     let p = countries_path();
-    if !p.exists()
-        && let Err(e) = fetch("countryInfo.txt").and_then(|b| save_countries(&String::from_utf8_lossy(&b)))
-    {
-        eprintln!("oh: country list: {e:#}");
+    let src = std::fs::read_to_string(&p).unwrap_or_default();
+    if src.lines().next().is_some_and(|l| l.split('\t').count() >= 4) {
+        return src;
     }
-    std::fs::read_to_string(&p)
-        .unwrap_or_default()
+    if let Err(e) = fetch("countryInfo.txt").and_then(|b| save_countries(&String::from_utf8_lossy(&b))) {
+        eprintln!("oh: country list: {e:#}");
+        return src;
+    }
+    std::fs::read_to_string(&p).unwrap_or_default()
+}
+
+pub fn country_currency(cc: &str) -> Option<String> {
+    countries().lines().find_map(|l| {
+        let f: Vec<&str> = l.split('\t').collect();
+        (f.first() == Some(&cc)).then(|| f.get(3).map(|c| c.trim().to_string())).flatten().filter(|c| c.len() == 3)
+    })
+}
+
+pub fn country_languages(cc: &str) -> Vec<String> {
+    countries()
         .lines()
         .find_map(|l| {
             let f: Vec<&str> = l.split('\t').collect();

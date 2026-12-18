@@ -60,6 +60,37 @@ const EXTRAS: &[(&str, &str, &[&str])] = &[
     ("Russian invasion of Ukraine", "Q110999040", &["war in Ukraine", "Ukraine war"]),
 ];
 
+const CURRENCY_QUERY: &str = "
+SELECT ?code ?item ?sym WHERE {
+  ?item wdt:P498 ?code .
+  ?item wdt:P31/wdt:P279* wd:Q8142 .
+  FILTER NOT EXISTS { ?item wdt:P582 ?end }
+  OPTIONAL { ?item wdt:P5061 ?sym }
+}
+";
+
+const CURRENCY_NAMES: &[(&str, &[&str])] = &[
+    ("USD", &["dollar", "dollars", "buck", "bucks", "usd", "us dollar", "us dollars", "american dollars", "долар", "долари", "доларів", "доларах", "доллар", "доллары", "долларов", "долларах", "дол"]),
+    ("EUR", &["euro", "euros", "eur", "євро", "евро"]),
+    ("GBP", &["pound", "pounds", "quid", "sterling", "pound sterling", "british pounds"]),
+    ("JPY", &["yen"]),
+    ("CNY", &["yuan", "rmb", "renminbi", "chinese yuan"]),
+    ("UAH", &["hryvnia", "hryvnias", "hryvnas", "hryvnya", "uah", "грн", "гривня", "гривні", "гривень", "гривнях", "гривен", "гривны"]),
+    ("RUB", &["ruble", "rubles", "rouble", "roubles", "руб", "рублей", "рубль"]),
+    ("PLN", &["zloty", "zlotys", "zł", "zl"]),
+    ("CHF", &["franc", "francs", "swiss francs"]),
+    ("INR", &["rupee", "rupees"]),
+    ("KRW", &["won"]),
+];
+
+const CURRENCY_SYMBOLS: &[(&str, &[&str])] = &[
+    ("USD", &["$", "us$"]), ("EUR", &["€"]), ("GBP", &["£"]), ("JPY", &["¥", "円"]), ("CNY", &["元"]),
+    ("UAH", &["₴"]), ("INR", &["₹"]), ("KRW", &["₩"]), ("RUB", &["₽"]), ("TRY", &["₺"]), ("ILS", &["₪"]),
+    ("NGN", &["₦"]), ("PHP", &["₱"]), ("VND", &["₫"]), ("THB", &["฿"]), ("KZT", &["₸"]), ("GEL", &["₾"]),
+    ("BRL", &["r$"]), ("CAD", &["c$", "ca$"]), ("AUD", &["a$", "au$"]), ("NZD", &["nz$"]), ("HKD", &["hk$"]),
+    ("SGD", &["s$"]), ("MXN", &["mx$"]),
+];
+
 fn data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data")
 }
@@ -293,9 +324,67 @@ fn topics() -> Result<()> {
     Ok(())
 }
 
+fn currencies() -> Result<()> {
+    let mut items: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
+    for r in sparql(CURRENCY_QUERY)? {
+        let code = r["code"]["value"].as_str().unwrap_or("").to_uppercase();
+        if code.chars().count() != 3 || !code.chars().all(|c| c.is_alphabetic()) {
+            continue;
+        }
+        let qid = qid_of(r["item"]["value"].as_str().unwrap_or(""));
+        let e = items.entry(code).or_default();
+        e.0.insert(qid);
+        if let Some(s) = r["sym"]["value"].as_str() {
+            e.1.insert(s.trim().to_lowercase());
+        }
+    }
+    let qids: Vec<String> = items.values().flat_map(|e| e.0.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
+    let ents = entities(&qids)?;
+    let mut out = Vec::new();
+    for (code, (qs, syms)) in &items {
+        let mut names: Vec<String> = Vec::new();
+        let mut en = String::new();
+        for q in qs {
+            let Some(e) = ents.get(q) else { continue };
+            for (_, v) in LANGS {
+                if let Some(l) = label(e, v) {
+                    names.push(l.to_lowercase());
+                    if *v == "en" && en.is_empty() {
+                        en = l.to_string();
+                    }
+                }
+            }
+            names.extend(en_aliases(e).iter().map(|a| a.to_lowercase()));
+        }
+        if let Some((_, extra)) = CURRENCY_NAMES.iter().find(|(c, _)| c == code) {
+            names.extend(extra.iter().map(|s| s.to_string()));
+        }
+        let mut all: BTreeSet<String> = syms.clone();
+        if let Some((_, extra)) = CURRENCY_SYMBOLS.iter().find(|(c, _)| c == code) {
+            all.extend(extra.iter().map(|s| s.to_string()));
+        }
+        let syms: Vec<String> = all
+            .into_iter()
+            .filter(|s| !s.is_empty() && s.chars().count() <= 4 && s.to_lowercase() != code.to_lowercase() && s != "¢")
+            .collect();
+        let mut seen: HashSet<String> = HashSet::new();
+        let uniq: Vec<String> = names
+            .into_iter()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty() && !n.contains(['|', '\t']) && n.chars().count() <= 40 && seen.insert(n.clone()))
+            .collect();
+        let en = if en.is_empty() { code.clone() } else { en };
+        out.push(format!("{code}\t{en}\t{}\t{}", syms.join(","), uniq.join("|")));
+    }
+    std::fs::write(data_dir().join("currencies.tsv"), out.join("\n") + "\n")?;
+    eprintln!("{} currencies", out.len());
+    Ok(())
+}
+
 fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("topics") => topics(),
-        _ => bail!("usage: cargo run -p oh-engine --example build_data -- topics"),
+        Some("currencies") => currencies(),
+        _ => bail!("usage: cargo run -p oh-engine --example build_data -- topics|currencies"),
     }
 }

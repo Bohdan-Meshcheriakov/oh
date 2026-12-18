@@ -29,7 +29,7 @@ draft an email to my landlord about the leak	none
 49 camels and 22 goose and 3 ducks	math
 50 breads and 50 milks spread to 3 people	math
 30$/h how much pays per month on awerage	math
-how many minutes in 3.5 hours	math
+how many minutes in 3.5 hours	convert
 I make 4500 a month, what's my hourly rate	math
 area of a circle with radius 5	math
 hypotenuse of a right triangle with legs 5 and 12	math
@@ -42,7 +42,7 @@ rent 40 a night for 2 weeks	math
 50 breads and 50 milks spread to 3 people	math
 49 camels and 22 goose and 3 ducks together	math
 picture costs 30% more than 5000$	math
-how many minutes in 3.5 hours	math
+how many minutes in 3.5 hours	convert
 write a python function that adds two numbers	none
 why does my rust build fail with E0382	none
 explain the difference between TCP and UDP	none
@@ -93,3 +93,15 @@ who was marie curie married to	facts
 who directed inception	facts
 what is the gdp of germany	facts
 how high above sea level is denver	facts
+5 miles to km	convert
+convert 72 fahrenheit to celsius	convert
+how many cups in a liter	convert
+100 usd to eur	convert
+how much is 50 euros in hryvnia	convert
+5 ft 10 in in cm	convert
+how many mb in a gb	convert
+what's 60 mph in km/h	convert
+1000 yen in dollars	convert
+100 euro at rate 1.08	math
+price of bitcoin	none
+how to convert a string to int in python	none

@@ -1,0 +1,138 @@
+length	m	1	m|meter|meters|metre|metres|метр|метра|метрів|метров	ft
+length	km	1000	km|kilometer|kilometers|kilometre|kilometres|kms|км|кілометр|кілометрів|километр|километров	mi
+length	cm	0.01	cm|centimeter|centimeters|centimetre|centimetres|см|сантиметр|сантиметрів	in
+length	mm	0.001	mm|millimeter|millimeters|millimetre|millimetres|мм	in
+length	µm	0.000001	µm|um|micrometer|micrometers|micron|microns	
+length	nm	0.000000001	nm|nanometer|nanometers|nanometre|nanometres	
+length	mi	1609.344	mi|mile|miles|миля|миль	km
+length	yd	0.9144	yd|yds|yard|yards	m
+length	ft	0.3048	ft|foot|feet|'|фут|футів	m
+length	in	0.0254	in|inch|inches|"|″|дюйм|дюймів	cm
+length	nmi	1852	nmi|nautical mile|nautical miles	km
+length	ly	9460730472580800	ly|light year|light years|light-year|light-years	km
+length	au	149597870700	au|astronomical unit|astronomical units	km
+length	pc	30856775814913673	pc|parsec|parsecs	ly
+length	furlong	201.168	furlong|furlongs	m
+area	m²	1	m2|sq m|square meter|square meters|square metre|square metres|sqm	ft²
+area	km²	1000000	km2|sq km|square kilometer|square kilometers|square kilometre|square kilometres	mi²
+area	cm²	0.0001	cm2|sq cm|square centimeter|square centimeters|square centimetre|square centimetres	in²
+area	mm²	0.000001	mm2|sq mm|square millimeter|square millimeters	in²
+area	ha	10000	ha|hectare|hectares|гектар|гектарів|га	acre
+area	are	100	are|ares|sotka|sotkas|сотка|сотки|соток	ft²
+area	acre	4046.8564224	acre|acres|ac	ha
+area	mi²	2589988.110336	mi2|sq mi|square mile|square miles	km²
+area	yd²	0.83612736	yd2|sq yd|square yard|square yards	m²
+area	ft²	0.09290304	ft2|sq ft|sqft|square foot|square feet	m²
+area	in²	0.00064516	in2|sq in|square inch|square inches	cm²
+volume	l	1	l|liter|liters|litre|litres|ltr|л|літр|літрів|литр|литров	gal
+volume	ml	0.001	ml|milliliter|milliliters|millilitre|millilitres|мл	fl oz
+volume	cl	0.01	cl|centiliter|centiliters|centilitre|centilitres	fl oz
+volume	dl	0.1	dl|deciliter|deciliters|decilitre|decilitres	cup
+volume	m³	1000	m3|cubic meter|cubic meters|cubic metre|cubic metres|cbm	ft³
+volume	cm³	0.001	cm3|cc|cubic centimeter|cubic centimeters|cubic centimetre|cubic centimetres	in³
+volume	ft³	28.316846592	ft3|cu ft|cubic foot|cubic feet	m³
+volume	in³	0.016387064	in3|cu in|cubic inch|cubic inches	cm³
+volume	yd³	764.554857984	yd3|cu yd|cubic yard|cubic yards	m³
+volume	gal	3.785411784	gal|gallon|gallons|us gallon|us gallons	l
+volume	qt	0.946352946	qt|quart|quarts	l
+volume	pt	0.473176473	pt|pint|pints|us pint|us pints	ml
+volume	cup	0.2365882365	cup|cups	ml
+volume	fl oz	0.0295735295625	fl oz|floz|fluid ounce|fluid ounces|fl. oz	ml
+volume	tbsp	0.01478676478125	tbsp|tablespoon|tablespoons|tbs	ml
+volume	tsp	0.00492892159375	tsp|teaspoon|teaspoons	ml
+volume	imp gal	4.54609	imp gal|imperial gallon|imperial gallons|uk gallon|uk gallons	l
+volume	imp pt	0.56826125	imp pt|imperial pint|imperial pints|uk pint|uk pints	ml
+volume	imp fl oz	0.0284130625	imp fl oz|imperial fluid ounce|imperial fluid ounces	ml
+volume	bbl	158.987294928	bbl|barrel|barrels|oil barrel|oil barrels	l
+mass	kg	1	kg|kilogram|kilograms|kilo|kilos|kgs|кг|кілограм|кілограмів|килограмм|килограммов	lb
+mass	g	0.001	g|gram|grams|gramme|grammes|gr|г|грам|грамів|грамм|граммов	oz
+mass	mg	0.000001	mg|milligram|milligrams|мг	gr
+mass	µg	0.000000001	µg|ug|mcg|microgram|micrograms	
+mass	t	1000	t|tonne|tonnes|metric ton|metric tons|т|тонна|тонн	ton
+mass	lb	0.45359237	lb|lbs|pound|pounds|фунт|фунтів	kg
+mass	oz	0.028349523125	oz|ounce|ounces|унція	g
+mass	st	6.35029318	st|stone|stones	kg
+mass	ton	907.18474	ton|tons|short ton|short tons|us ton|us tons	t
+mass	long ton	1016.0469088	long ton|long tons|uk ton|uk tons	t
+mass	ct	0.0002	ct|carat|carats	g
+mass	grain	0.00006479891	grain|grains	mg
+mass	ozt	0.0311034768	ozt|troy ounce|troy ounces|troy oz	g
+temperature	°C	1	c|°c|celsius|centigrade|degc|deg c|degrees celsius|degree celsius|градусів|градуси|градус	°F
+temperature	°F	1	f|°f|fahrenheit|degf|deg f|degrees fahrenheit|degree fahrenheit	°C
+temperature	K	1	k|kelvin|kelvins	°C
+temperature	°R	1	°r|rankine	°F
+speed	m/s	1	m/s|mps|meters per second|metres per second|meter per second	km/h
+speed	km/h	0.2777777777777778	km/h|kmh|kph|kmph|km per hour|kilometers per hour|kilometres per hour|км/год|км/ч	mph
+speed	mph	0.44704	mph|mi/h|miles per hour|mile per hour	km/h
+speed	kn	0.5144444444444445	kn|kt|kts|knot|knots	km/h
+speed	ft/s	0.3048	ft/s|fps|feet per second|foot per second	m/s
+speed	mach	340.29	mach	km/h
+time	ns	0.000000001	ns|nanosecond|nanoseconds	
+time	µs	0.000001	µs|microsecond|microseconds	
+time	ms	0.001	ms|millisecond|milliseconds|мс	s
+time	s	1	s|sec|secs|second|seconds|с|секунд|секунди|секунда	min
+time	min	60	min|mins|minute|minutes|хв|хвилин|хвилини|минут|минуты	h
+time	h	3600	h|hr|hrs|hour|hours|год|годин|години|година|час|часа|часов	min
+time	d	86400	d|day|days|днів|дні|день|дня|дней	h
+time	wk	604800	wk|wks|week|weeks|тиждень|тижні|тижнів|неделя|недели|недель	d
+time	mo	2629746	mo|month|months|місяць|місяці|місяців|месяц|месяца|месяцев	d
+time	yr	31556952	yr|yrs|year|years|рік|роки|років|лет	d
+time	decade	315569520	decade|decades	yr
+time	century	3155695200	century|centuries	yr
+data	bit	0.125	bit|bits|b	B
+data	B	1	byte|bytes	bit
+data	kB	1000	kb|kilobyte|kilobytes|кб	B
+data	MB	1000000	mb|megabyte|megabytes|мб	kB
+data	GB	1000000000	gb|gigabyte|gigabytes|gig|gigs|гб	MB
+data	TB	1000000000000	tb|terabyte|terabytes|тб	GB
+data	PB	1000000000000000	pb|petabyte|petabytes	TB
+data	KiB	1024	kib|kibibyte|kibibytes	kB
+data	MiB	1048576	mib|mebibyte|mebibytes	MB
+data	GiB	1073741824	gib|gibibyte|gibibytes	GB
+data	TiB	1099511627776	tib|tebibyte|tebibytes	TB
+data	kbit	125	kbit|kilobit|kilobits	kB
+data	Mbit	125000	mbit|megabit|megabits	MB
+data	Gbit	125000000	gbit|gigabit|gigabits	GB
+energy	J	1	j|joule|joules	cal
+energy	kJ	1000	kj|kilojoule|kilojoules	kcal
+energy	MJ	1000000	mj|megajoule|megajoules	kWh
+energy	cal	4.184	cal|calorie|calories	J
+energy	kcal	4184	kcal|kilocalorie|kilocalories|ккал	kJ
+energy	Wh	3600	wh|watt hour|watt hours|watt-hour|watt-hours	J
+energy	kWh	3600000	kwh|kilowatt hour|kilowatt hours|kilowatt-hour|kilowatt-hours|квт·год|квтч	MJ
+energy	eV	1.602176634e-19	ev|electronvolt|electronvolts|electron volt|electron volts	J
+energy	BTU	1055.05585262	btu|btus|british thermal unit|british thermal units	kJ
+energy	therm	105505585.262	therm|therms	kWh
+energy	ft·lb	1.3558179483314004	ft-lb|ft lb|ftlb|foot-pound|foot-pounds|foot pound|foot pounds	J
+power	W	1	w|watt|watts|вт	hp
+power	kW	1000	kw|kilowatt|kilowatts|квт	hp
+power	MW	1000000	megawatt|megawatts	hp
+power	hp	745.6998715822702	hp|horsepower|bhp|к.с.	kW
+power	PS	735.49875	ps|metric horsepower|metric hp|cv|л.с.	kW
+power	BTU/h	0.29307107017	btu/h|btu per hour|btuh	W
+pressure	Pa	1	pa|pascal|pascals	psi
+pressure	kPa	1000	kpa|kilopascal|kilopascals	psi
+pressure	MPa	1000000	mpa|megapascal|megapascals	psi
+pressure	hPa	100	hpa|hectopascal|hectopascals	inHg
+pressure	bar	100000	bar|bars	psi
+pressure	mbar	100	mbar|millibar|millibars	inHg
+pressure	atm	101325	atm|atmosphere|atmospheres	kPa
+pressure	psi	6894.757293168	psi|pounds per square inch	bar
+pressure	mmHg	133.322387415	mmhg|mm hg|millimeters of mercury|millimetres of mercury	kPa
+pressure	inHg	3386.389	inhg|in hg|inches of mercury	hPa
+pressure	torr	133.322368421	torr	Pa
+force	N	1	n|newton|newtons	lbf
+force	kN	1000	kilonewton|kilonewtons	lbf
+force	lbf	4.4482216152605	lbf|pound-force|pounds-force|pound force|pounds force	N
+force	kgf	9.80665	kgf|kilogram-force|kilograms-force|kilogram force|kp	N
+force	dyn	0.00001	dyn|dyne|dynes	N
+angle	°	1	deg|degree|degrees|°|градусів кута	rad
+angle	rad	57.29577951308232	rad|radian|radians|радіан	°
+angle	grad	0.9	grad|gon|gradian|gradians	°
+angle	arcmin	0.016666666666666666	arcmin|arcminute|arcminutes|arc minute|arc minutes	°
+angle	arcsec	0.0002777777777777778	arcsec|arcsecond|arcseconds|arc second|arc seconds	°
+angle	turn	360	turn|turns|revolution|revolutions|rev	°
+fuel	km/L	1	km/l|kmpl|km per liter|km per litre|kilometers per liter|kilometres per litre	L/100km
+fuel	L/100km	1	l/100km|l/100 km|liters per 100 km|litres per 100 km|liter per 100 km|l per 100 km|л/100км|л/100 км	mpg
+fuel	mpg	0.4251437074	mpg|miles per gallon|mile per gallon|us mpg	L/100km
+fuel	imp mpg	0.3540061899	imp mpg|uk mpg|imperial mpg|miles per imperial gallon	L/100km

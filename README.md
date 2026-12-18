@@ -125,6 +125,14 @@ Text from Wikipedia is [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa
 - Fresh only: while it runs, the background process re-fetches every section before it is 2 hours old (`OH_NEWS_TTL_MIN`) and deletes older ones; a page asked after a longer pause is fetched again (~1-2 s), never shown stale. Headlines older than a day are left out.
 - Sources: [Google News](https://news.google.com/) RSS; [Wikipedia "In the news"](https://en.wikipedia.org/wiki/Portal:Current_events) and [GDELT](https://www.gdeltproject.org/) when Google fails, in English. `OH_NEWS_LANG` overrides the language (`en`, `uk`, …).
 
+## Conversions
+
+Units and currencies, the categories of the iPhone calculator's converter: length, area, volume and cooking measures, weight, temperature, speed, time, data, energy, power, pressure, force, angle, fuel economy and currency (`5 miles to km`, `72°F in c`, `how many cups in 2 liters`, `5'10" in cm`, `100 usd to eur`, `$50 in yen`, `1000 гривень в доларах`). With no target, units go to the other system (miles → km, °C → °F) and money to your home currency.
+
+- The ~140 units with their names and abbreviations are a local table (`engine/data/units.tsv`); answers need no network.
+- Currencies: 185 ISO codes with names in all news languages and symbols from Wikidata (`engine/data/currencies.tsv`, rebuilt with `cargo run -p oh-engine --example build_data -- currencies`). `$`, "dollars" or "pounds" mean your home currency when it is one of them, otherwise the usual one (USD, GBP).
+- Exchange rates are kept in `~/.cache/oh/rates.json`: the background process refreshes them every 6 hours from [ExchangeRate-API](https://www.exchangerate-api.com) (daily rates, no key), with the [European Central Bank](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html) as a fallback. Answers say the rates' date; rates older than a day are fetched again first (`OH_RATES_URL` overrides the source).
+
 ## When oh can't answer
 
 `fallback` in `oh config` names the AI agent oh hands questions to when no service fits; the file lists the ones found on your computer (Claude Code, Codex, Gemini CLI, Ollama, opencode), and oh checks that the chosen one works. oh then hands such questions to it with the smallest, fastest model and a "one or two sentences" instruction. The last option, also used when no agent is found, is oh's private local model (SmolLM2-360M-Instruct): less capable and answering from memory rather than sources, but nothing leaves your computer. The saved command is plain JSON in `~/.config/oh/llm.json` (`{prompt}` is the question), so any other CLI works too. Scripts use it only once a choice is saved; the Claude Code hook never does (Claude answers there).
@@ -224,4 +232,4 @@ Release: bump `version` in `Cargo.toml`, commit, then `git tag v0.x.y && git pus
 
 ## License
 
-Apache-2.0. City data: [GeoNames](https://www.geonames.org/) (CC BY 4.0). Weather data: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0). News topics: [IPTC Media Topics](https://iptc.org/standards/media-topics/) (CC BY 4.0) and [Wikidata](https://www.wikidata.org/) (CC0); rebuilt with `cargo run -p oh-engine --example build_data -- topics`.
+Apache-2.0. City data: [GeoNames](https://www.geonames.org/) (CC BY 4.0). Weather data: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0). News topics: [IPTC Media Topics](https://iptc.org/standards/media-topics/) (CC BY 4.0) and [Wikidata](https://www.wikidata.org/) (CC0); rebuilt with `cargo run -p oh-engine --example build_data -- topics`. Exchange rates: [Rates By Exchange Rate API](https://www.exchangerate-api.com) and the ECB.
