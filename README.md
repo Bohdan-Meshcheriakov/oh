@@ -113,6 +113,7 @@ Short encyclopedia facts about well-known people, places, things and events (`ca
 - Answers come from a local index of ~200k articles: countries, capitals, elements, landmarks, leaders and other reference topics, plus the articles read most steadily over the last 12 months (trends and news are left out). It downloads once on the first facts question (~70 MB, `oh facts` shows it) and is built into `~/.cache/oh/facts/` in a few seconds; until then answers come from the Wikipedia API.
 - Not in the index: oh asks the Wikipedia and Wikidata APIs (~2 s), and keeps the answer 30 days.
 - Ambiguous names (`dracula`, `georgia`, `mercury`): the plain Wikipedia title wins (the novel, not the films); when several articles share the name, Jev picks the one the question means from their first sentences, while it routes the question.
+- Abbreviations (`IPTC`, `nato`): when the topic is one short word, Jev also judges whether it is an abbreviation, alongside routing. If it is, only an exact title counts (no typo matching, no Wikipedia "did you mean"), so `ITPC` never turns into `ITC`; with no exact match, your fallback AI answers. Other words get typo matching (`einstien`, `beatels`), but only after the Wikipedia API finds nothing.
 
 Text from Wikipedia is [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), Wikidata is CC0.
 

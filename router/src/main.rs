@@ -189,7 +189,11 @@ async fn route_and_solve(
     let facts = config
         .services
         .iter()
-        .find(|s| !s.planned && s.handler.as_deref() == Some("facts") && service.as_ref().is_none_or(|n| n == &s.name))
+        .find(|s| {
+            !s.planned
+                && s.handler.as_deref() == Some("facts")
+                && service.as_ref().is_none_or(|n| n == &s.name)
+        })
         .map(|s| s.name.clone());
     let warm = facts.is_some() && daemon::health(&reqwest::Client::new()).await.is_some();
     let pick = facts.clone().filter(|_| warm).map(|f| {
@@ -228,24 +232,27 @@ async fn route_and_solve(
         None if is_facts => Some(disambiguate(&name, text, opts.jev_timeout, std::time::Instant::now(), false).await),
         None => None,
     };
-    let prefer = match picked {
-        Some(Ok(Some((ranked, step)))) => {
-            trace.steps.push(step);
-            let close = close_calls(&ranked);
-            if opts.interactive && close.len() >= 2 {
-                let title = ask_which(&close)?;
-                trace.steps.push(format!("you picked {title:?}"));
-                Some(title)
-            } else {
-                ranked.into_iter().next().map(|(t, _, _)| t)
+    let mut hints = oh_engine::Hints::default();
+    match picked {
+        Some(Ok(p)) => {
+            trace.steps.extend(p.steps);
+            hints.exact = p.abbreviation;
+            if let Some(ranked) = p.ranked {
+                let close = close_calls(&ranked);
+                hints.prefer = if opts.interactive && close.len() >= 2 {
+                    let title = ask_which(&close)?;
+                    trace.steps.push(format!("you picked {title:?}"));
+                    Some(title)
+                } else {
+                    ranked.into_iter().next().map(|(t, _, _)| t)
+                };
             }
         }
-        Some(Err(e)) => {
-            trace.steps.push(format!("jev disambiguation skipped: {e:#}"));
-            None
-        }
-        _ => None,
-    };
+        Some(Err(e)) => trace
+            .steps
+            .push(format!("jev disambiguation skipped: {e:#}")),
+        None => {}
+    }
     if name == NONE || prob < min_prob {
         return Ok(Outcome::NoMatch);
     }
@@ -264,12 +271,67 @@ async fn route_and_solve(
         here::pick(String::new()).await?;
     }
     let client = reqwest::Client::new();
-    let r = daemon::solve(&client, &name, text, prefer.as_deref(), opts.solve_timeout, opts.trace, &mut trace.steps).await?;
+    let r = daemon::solve(
+        &client,
+        &name,
+        text,
+        &hints,
+        opts.solve_timeout,
+        opts.trace,
+        &mut trace.steps,
+    )
+    .await?;
     trace.service_ms = Some(r.ms as u64);
     trace.via = Some(r.via.clone());
     trace.output = Some(r.output.clone());
     trace.result = Some(r.result.clone());
     Ok(Outcome::Answer(r))
+}
+
+pub struct Pick {
+    ranked: Option<Vec<(String, String, f64)>>,
+    abbreviation: bool,
+    steps: Vec<String>,
+}
+
+const ABBREVIATION_AT_LEAST: f64 = 0.6;
+
+fn short_token(topic: &str, text: &str) -> Option<String> {
+    let t = topic.trim();
+    let n = t.chars().count();
+    if !(2..=8).contains(&n)
+        || !t.chars().all(|c| c.is_alphanumeric())
+        || !t.chars().any(|c| c.is_alphabetic())
+    {
+        return None;
+    }
+    let typed = text
+        .split(|c: char| !c.is_alphanumeric())
+        .find(|w| w.eq_ignore_ascii_case(t))
+        .unwrap_or(t);
+    Some(typed.to_string())
+}
+
+async fn is_abbreviation(jev: &Jev, text: &str, token: &str) -> Result<f64> {
+    let options = vec![
+        (
+            "abbreviation".to_string(),
+            "an abbreviation, acronym or initialism, like NATO, IPTC or FBI".to_string(),
+        ),
+        (
+            "word".to_string(),
+            "a normal word or name, possibly misspelled".to_string(),
+        ),
+    ];
+    let state = format!("Someone asked: \"{text}\"");
+    let p = jev
+        .rank(
+            &state,
+            &format!("Is \"{token}\" an abbreviation or a word"),
+            &options,
+        )
+        .await?;
+    Ok(p.first().copied().unwrap_or(0.0))
 }
 
 async fn disambiguate(
@@ -278,34 +340,96 @@ async fn disambiguate(
     timeout: Duration,
     begun: std::time::Instant,
     parallel: bool,
-) -> Result<Option<(Vec<(String, String, f64)>, String)>> {
+) -> Result<Pick> {
     let client = reqwest::Client::new();
     let c = daemon::candidates(&client, service, text, Duration::from_secs(5)).await?;
-    if c.options.len() < 2 {
-        return Ok(None);
-    }
     let found = begun.elapsed();
-    let jev = Jev::from_env(timeout)?;
-    let state = format!("Someone asked: \"{text}\"");
-    let t = std::time::Instant::now();
-    let probs = jev.rank(&state, "Which Wikipedia article is the question about", &c.options).await?;
-    let mut ranked: Vec<(String, String, f64)> = c.options.into_iter().zip(probs).map(|((t, d), p)| (t, d, p)).collect();
-    ranked.sort_by(|a, b| b.2.total_cmp(&a.2));
-    if ranked.is_empty() {
-        return Ok(None);
+    let topic = oh_engine::handlers::facts::parse(&c.output)
+        .map(|(t, _)| t)
+        .unwrap_or_default();
+    let token = short_token(&topic, text);
+    if c.options.len() < 2 && token.is_none() {
+        return Ok(Pick {
+            ranked: None,
+            abbreviation: false,
+            steps: Vec::new(),
+        });
     }
+    let jev = Jev::from_env(timeout)?;
     let human = |d: Duration| oh_engine::trace::human(d);
-    let top: Vec<String> = ranked.iter().take(3).map(|(k, _, p)| format!("{k} {:.0}%", p * 100.0)).collect();
-    let step = format!(
-        "jev disambiguation ({}: {} titles for {} found in {}, ranked in {}): {}",
-        if parallel { "in parallel with routing" } else { "after routing" },
-        ranked.len(),
-        c.output,
-        human(found),
-        human(t.elapsed()),
-        top.join(", ")
-    );
-    Ok(Some((ranked, step)))
+    let when = if parallel {
+        "in parallel with routing"
+    } else {
+        "after routing"
+    };
+    let t = std::time::Instant::now();
+    let state = format!("Someone asked: \"{text}\"");
+    let rank = async {
+        if c.options.len() < 2 {
+            return Ok(None);
+        }
+        jev.rank(
+            &state,
+            "Which Wikipedia article is the question about",
+            &c.options,
+        )
+        .await
+        .map(Some)
+    };
+    let abbr = async {
+        match &token {
+            Some(tok) => is_abbreviation(&jev, text, tok).await.map(Some),
+            None => Ok(None),
+        }
+    };
+    let (probs, abbr) = tokio::join!(rank, abbr);
+    let mut steps = Vec::new();
+    let abbreviation = match (abbr, &token) {
+        (Ok(Some(p)), Some(tok)) => {
+            steps.push(format!(
+                "jev: {tok:?} is an abbreviation {:.0}% ({when}, {})",
+                p * 100.0,
+                human(t.elapsed())
+            ));
+            p >= ABBREVIATION_AT_LEAST
+        }
+        (Err(e), _) => {
+            steps.push(format!("jev abbreviation check skipped: {e:#}"));
+            false
+        }
+        _ => false,
+    };
+    let ranked = match probs? {
+        Some(probs) => {
+            let mut ranked: Vec<(String, String, f64)> = c
+                .options
+                .into_iter()
+                .zip(probs)
+                .map(|((t, d), p)| (t, d, p))
+                .collect();
+            ranked.sort_by(|a, b| b.2.total_cmp(&a.2));
+            let top: Vec<String> = ranked
+                .iter()
+                .take(3)
+                .map(|(k, _, p)| format!("{k} {:.0}%", p * 100.0))
+                .collect();
+            steps.push(format!(
+                "jev disambiguation ({when}: {} titles for {} found in {}, ranked in {}): {}",
+                ranked.len(),
+                c.output,
+                human(found),
+                human(t.elapsed()),
+                top.join(", ")
+            ));
+            Some(ranked).filter(|r| !r.is_empty())
+        }
+        None => None,
+    };
+    Ok(Pick {
+        ranked,
+        abbreviation,
+        steps,
+    })
 }
 
 const UNSURE_BELOW: f64 = 0.75;

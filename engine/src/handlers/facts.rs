@@ -72,10 +72,24 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
 });
 
 const LEAD_IN: [&str; 14] = [
-    "bro ", "yo ", "hey ", "hi ", "ok ", "okay ", "quick ", "quick: ", "pls ", "please ", "so ", "do you know ",
-    "can you tell me ", "tell me ",
+    "bro ",
+    "yo ",
+    "hey ",
+    "hi ",
+    "ok ",
+    "okay ",
+    "quick ",
+    "quick: ",
+    "pls ",
+    "please ",
+    "so ",
+    "do you know ",
+    "can you tell me ",
+    "tell me ",
 ];
-const TRAIL: [&str; 8] = [" pls", " please", " bro", " thx", " thanks", " again", " exactly", " now"];
+const TRAIL: [&str; 8] = [
+    " pls", " please", " bro", " thx", " thanks", " again", " exactly", " now",
+];
 
 fn clean(text: &str) -> String {
     let mut t = text.to_lowercase().replace(['’', '`'], "'");
@@ -265,8 +279,16 @@ impl Store {
 
     fn lead_at(&self, s: &tantivy::Searcher, a: tantivy::DocAddress) -> Result<Lead> {
         let d: TantivyDocument = s.doc(a)?;
-        let text = |fld| d.get_first(fld).and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let rank = d.get_first(self.f.rank).and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
+        let text = |fld| {
+            d.get_first(fld)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let rank = d
+            .get_first(self.f.rank)
+            .and_then(|v| v.as_u64())
+            .unwrap_or(u64::MAX);
         let data = serde_json::from_str(&text(self.f.data)).unwrap_or_default();
         Ok(Lead { title: text(self.f.title), lead: text(self.f.lead), rank, data })
     }
@@ -427,13 +449,23 @@ fn push(out: &mut Vec<Hit>, lead: Lead, how: String, strong: bool) {
 const HOP_ASPECTS: [&str; 6] = ["capital", "currency", "leader", "language", "population", "location"];
 
 fn hop(store: &Store, hits: &mut Vec<Hit>, aspect: &str) -> Result<()> {
-    let Some(top) = hits.first() else { return Ok(()) };
+    let Some(top) = hits.first() else {
+        return Ok(());
+    };
     if !HOP_ASPECTS.contains(&aspect) || structured(&top.lead, aspect).is_some() {
         return Ok(());
     }
     let from = top.lead.title.clone();
     for key in ["country", "admin"] {
-        let Some(name) = top.lead.data.get(key).and_then(|v| v.split("; ").next()).map(str::to_string) else { continue };
+        let Some(name) = top
+            .lead
+            .data
+            .get(key)
+            .and_then(|v| v.split("; ").next())
+            .map(str::to_string)
+        else {
+            continue;
+        };
         if name == from {
             continue;
         }
@@ -450,7 +482,9 @@ fn hop(store: &Store, hits: &mut Vec<Hit>, aspect: &str) -> Result<()> {
 
 pub fn candidates(output: &str) -> Result<Vec<(String, String)>> {
     let (topic, _) = parse(output)?;
-    let Some(s) = store() else { return Ok(Vec::new()) };
+    let Some(s) = store() else {
+        return Ok(Vec::new());
+    };
     let found = s.exact(&topic)?;
     if found.len() < 2 {
         return Ok(Vec::new());
@@ -466,7 +500,12 @@ pub fn candidates(output: &str) -> Result<Vec<(String, String)>> {
         .collect())
 }
 
-pub fn gather(topic: &str, aspect: &str, prefer: Option<&str>) -> Result<Vec<Hit>> {
+fn is_caps(s: &str) -> bool {
+    s.chars().any(|c| c.is_alphabetic()) && !s.chars().any(|c| c.is_lowercase())
+}
+
+pub fn gather(topic: &str, aspect: &str, hints: &crate::Hints) -> Result<Vec<Hit>> {
+    let prefer = hints.prefer.as_deref();
     let mut hits = Vec::new();
     let mut exact = false;
     let t = std::time::Instant::now();
@@ -475,6 +514,18 @@ pub fn gather(topic: &str, aspect: &str, prefer: Option<&str>) -> Result<Vec<Hit
             trace!("local index open ({})", trace::human(t.elapsed()));
             let t = std::time::Instant::now();
             let mut found = s.exact(topic)?;
+            if hints.exact {
+                let before = found.len();
+                found.retain(|l| {
+                    fold(base_title(&l.title)) != fold(topic) || is_caps(base_title(&l.title))
+                });
+                if found.len() < before {
+                    trace!(
+                        "dropped {} title(s) that spell {topic:?} as a word, not an abbreviation",
+                        before - found.len()
+                    );
+                }
+            }
             if let Some(p) = prefer
                 && let Some(i) = found.iter().position(|l| l.title == p)
             {
@@ -489,13 +540,6 @@ pub fn gather(topic: &str, aspect: &str, prefer: Option<&str>) -> Result<Vec<Hit
             if !exact {
                 for l in s.by_title(topic)?.into_iter().take(CONTEXTS) {
                     let how = format!("title words, rank {}", l.rank);
-                    push(&mut hits, l, how, true);
-                }
-            }
-            if hits.is_empty() {
-                for l in s.fuzzy(topic)?.into_iter().take(1) {
-                    exact = true;
-                    let how = format!("fuzzy title (typo), rank {}", l.rank);
                     push(&mut hits, l, how, true);
                 }
             }
@@ -514,7 +558,7 @@ pub fn gather(topic: &str, aspect: &str, prefer: Option<&str>) -> Result<Vec<Hit
         if rest_enabled() {
             trace!("no exact local title: asking the Wikipedia API");
             let t = std::time::Instant::now();
-            let r = rest(topic, aspect);
+            let r = rest(topic, aspect, hints.exact);
             trace!("wikipedia api done ({})", trace::human(t.elapsed()));
             match r {
                 Ok(v) => {
@@ -530,6 +574,19 @@ pub fn gather(topic: &str, aspect: &str, prefer: Option<&str>) -> Result<Vec<Hit
             }
         } else {
             trace!("no exact local title, Wikipedia API off (OH_FACTS_REST=0)");
+        }
+        if !hints.exact
+            && !hits.iter().any(|h| h.how == "wikipedia api")
+            && let Some(s) = store()
+        {
+            let local = std::mem::take(&mut hits);
+            for l in s.fuzzy(topic)?.into_iter().take(1) {
+                let how = format!("fuzzy title (typo), rank {}", l.rank);
+                push(&mut hits, l, how, true);
+            }
+            for h in local {
+                push(&mut hits, h.lead, h.how, h.strong);
+            }
         }
     }
     let hits = budget(hits, aspect);
@@ -881,8 +938,20 @@ struct Cached {
     leads: Vec<Lead>,
 }
 
-fn rest_cache(topic: &str, aspect: &str) -> PathBuf {
-    let key: String = fold(&format!("{topic} {}", if matches!(aspect, "who" | "what") { "text" } else { "data" })).chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).take(80).collect();
+fn rest_cache(topic: &str, aspect: &str, exact: bool) -> PathBuf {
+    let key: String = fold(&format!(
+        "{topic} {}{}",
+        if matches!(aspect, "who" | "what") {
+            "text"
+        } else {
+            "data"
+        },
+        if exact { " exact" } else { "" }
+    ))
+    .chars()
+    .map(|c| if c.is_alphanumeric() { c } else { '_' })
+    .take(80)
+    .collect();
     dir().join("rest").join(format!("{key}.v3.json"))
 }
 
@@ -946,8 +1015,8 @@ fn about(l: &Lead, topic: &str) -> bool {
     want.iter().filter(|w| have.contains(*w)).count() * 2 >= want.len().max(1)
 }
 
-fn rest(topic: &str, aspect: &str) -> Result<Vec<Lead>> {
-    let path = rest_cache(topic, aspect);
+fn rest(topic: &str, aspect: &str, exact: bool) -> Result<Vec<Lead>> {
+    let path = rest_cache(topic, aspect, exact);
     if let Ok(src) = std::fs::read_to_string(&path)
         && let Ok(c) = serde_json::from_str::<Cached>(&src)
         && now_secs().saturating_sub(c.at) < REST_TTL
@@ -960,10 +1029,18 @@ fn rest(topic: &str, aspect: &str) -> Result<Vec<Lead>> {
     let mut query = topic.to_string();
     trace!("wikipedia search: {} page(s) ({})", leads.len(), trace::human(t.elapsed()));
     if let Some(sug) = suggestion.filter(|s| fold(s) != fold(topic)) {
-        let t = std::time::Instant::now();
-        leads = search(&sug)?.0;
-        trace!("wikipedia suggests {sug:?}: {} page(s) ({})", leads.len(), trace::human(t.elapsed()));
-        query = sug;
+        if exact {
+            trace!("wikipedia suggests {sug:?}: ignored, an abbreviation must match exactly");
+        } else {
+            let t = std::time::Instant::now();
+            leads = search(&sug)?.0;
+            trace!(
+                "wikipedia suggests {sug:?}: {} page(s) ({})",
+                leads.len(),
+                trace::human(t.elapsed())
+            );
+            query = sug;
+        }
     }
     let before = leads.len();
     leads.retain(|l| about(l, &query));
@@ -1067,8 +1144,15 @@ fn wikidata(title: &str) -> Result<BTreeMap<String, String>> {
     let v: serde_json::Value = serde_json::from_str(&body)?;
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for b in v["results"]["bindings"].as_array().into_iter().flatten() {
-        let pid = b["p"]["value"].as_str().unwrap_or("").rsplit('/').next().unwrap_or("");
-        let Some((_, key)) = PROPS.iter().find(|(p, _)| *p == pid) else { continue };
+        let pid = b["p"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .rsplit('/')
+            .next()
+            .unwrap_or("");
+        let Some((_, key)) = PROPS.iter().find(|(p, _)| *p == pid) else {
+            continue;
+        };
         if let Some(val) = wd_value(b) {
             let e = out.entry(key.to_string()).or_default();
             if !e.contains(&val) && e.len() < 3 {
@@ -1078,7 +1162,13 @@ fn wikidata(title: &str) -> Result<BTreeMap<String, String>> {
     }
     Ok(out
         .into_iter()
-        .map(|(k, v)| if k == "population" { (k, v[0].clone()) } else { (k, v.join("; ")) })
+        .map(|(k, v)| {
+            if k == "population" {
+                (k, v[0].clone())
+            } else {
+                (k, v.join("; "))
+            }
+        })
         .collect())
 }
 
@@ -1126,7 +1216,15 @@ pub fn sentences(text: &str) -> Vec<String> {
     if !rest.is_empty() {
         out.push(rest.to_string());
     }
-    out.into_iter().map(|s| SPACES.replace_all(&s, |c: &regex::Captures| c.get(1).map_or(" ", |m| m.as_str()).to_string()).into_owned()).collect()
+    out.into_iter()
+        .map(|s| {
+            SPACES
+                .replace_all(&s, |c: &regex::Captures| {
+                    c.get(1).map_or(" ", |m| m.as_str()).to_string()
+                })
+                .into_owned()
+        })
+        .collect()
 }
 
 fn cues(aspect: &str) -> &'static [&'static str] {
@@ -1248,8 +1346,14 @@ pub fn structured(l: &Lead, aspect: &str) -> Option<String> {
         }
         "leader" => match (g("ceo"), g("head_of_state"), g("head_of_government")) {
             (Some(c), _, _) => format!("The CEO of {t} is {}.", list(c)),
-            (None, Some(a), Some(b)) if a != b => format!("{t}: head of state {}, head of government {}.", list(a), list(b)),
-            (None, Some(a), _) | (None, None, Some(a)) => format!("The head of {t} is {}.", list(a)),
+            (None, Some(a), Some(b)) if a != b => format!(
+                "{t}: head of state {}, head of government {}.",
+                list(a),
+                list(b)
+            ),
+            (None, Some(a), _) | (None, None, Some(a)) => {
+                format!("The head of {t} is {}.", list(a))
+            }
             _ => return None,
         },
         "born" => {
@@ -1290,7 +1394,9 @@ pub fn structured(l: &Lead, aspect: &str) -> Option<String> {
         "location" => {
             let country = g("country");
             match (g("admin"), country) {
-                (Some(a), Some(c)) if !a.contains(c) && a != t && c != t => format!("{t} is in {}, {c}.", list(a)),
+                (Some(a), Some(c)) if !a.contains(c) && a != t && c != t => {
+                    format!("{t} is in {}, {c}.", list(a))
+                }
                 (Some(a), _) if a != t => format!("{t} is in {}.", list(a)),
                 (None, Some(c)) if c != t => format!("{t} is in {c}.", ),
                 _ => return None,
@@ -1364,7 +1470,15 @@ const NOT_NAMES: [&str; 22] = [
 ];
 
 pub fn terms(answer: &str) -> (Vec<String>, Vec<String>) {
-    let nums: Vec<String> = NUM.find_iter(answer).map(|m| m.as_str().replace(',', "").trim_end_matches('.').to_string()).collect();
+    let nums: Vec<String> = NUM
+        .find_iter(answer)
+        .map(|m| {
+            m.as_str()
+                .replace(',', "")
+                .trim_end_matches('.')
+                .to_string()
+        })
+        .collect();
     let names: Vec<String> = answer
         .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-')
         .filter(|w| w.chars().next().is_some_and(char::is_uppercase) && !NOT_NAMES.contains(w))
@@ -1418,7 +1532,9 @@ fn rules_answer(hits: &[Hit], aspect: &str) -> Result<String> {
     Ok(format!("{a} ({src}: {})", h.lead.title))
 }
 
-static SOURCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\((?:Wikipedia|Wikidata|GeoNames): ([^()]*(?:\([^()]*\))?)\)$").unwrap());
+static SOURCE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\((?:Wikipedia|Wikidata|GeoNames): ([^()]*(?:\([^()]*\))?)\)$").unwrap()
+});
 
 pub fn url(title: &str) -> String {
     let mut out = String::from("https://en.wikipedia.org/wiki/");
@@ -1439,10 +1555,15 @@ pub fn display(result: &str) -> String {
     }
 }
 
-pub fn finish(output: &str, question: &str, generate: super::Gen, prefer: Option<&str>) -> Result<String> {
+pub fn finish(
+    output: &str,
+    question: &str,
+    generate: super::Gen,
+    hints: &crate::Hints,
+) -> Result<String> {
     let (topic, aspect) = parse(output)?;
     trace!("query: topic {topic:?}, aspect {aspect}");
-    let hits = gather(&topic, &aspect, prefer)?;
+    let hits = gather(&topic, &aspect, hints)?;
     if hits.is_empty() {
         bail!("No Wikipedia article for {topic:?}");
     }

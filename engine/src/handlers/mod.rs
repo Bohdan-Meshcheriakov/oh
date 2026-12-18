@@ -28,15 +28,21 @@ pub fn usable(handler: Option<&str>, output: &str) -> bool {
         Some("weather") => true,
         Some("news") => news::parse(output).is_ok(),
         Some("facts") => facts::parse(output).is_ok(),
-        _ => finish(handler, output, "", &no_gen, None).is_ok(),
+        _ => finish(handler, output, "", &no_gen, &crate::Hints::default()).is_ok(),
     }
 }
 
-pub fn finish(handler: Option<&str>, output: &str, text: &str, generate: Gen, prefer: Option<&str>) -> Result<String> {
+pub fn finish(
+    handler: Option<&str>,
+    output: &str,
+    text: &str,
+    generate: Gen,
+    hints: &crate::Hints,
+) -> Result<String> {
     match handler {
         Some("math") => math::eval(output),
         Some("weather") => weather::finish(output),
-        Some("facts") => facts::finish(output, text, generate, prefer),
+        Some("facts") => facts::finish(output, text, generate, hints),
         Some("news") => news::finish(output),
         None | Some("echo") => Ok(output.trim().to_string()),
         Some(h) => bail!("unknown handler {h}"),

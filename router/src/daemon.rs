@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow, bail};
 use oh_engine::config::cache_dir;
-use oh_engine::{Candidates, SolveRequest, SolveResponse};
+use oh_engine::{Candidates, Hints, SolveRequest, SolveResponse};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -90,7 +90,11 @@ pub async fn candidates(client: &reqwest::Client, service: &str, text: &str, tim
     let resp = client
         .post(format!("http://{}/candidates/{service}", addr()))
         .timeout(timeout)
-        .json(&SolveRequest { text: text.to_string(), trace: false, prefer: None })
+        .json(&SolveRequest {
+            text: text.to_string(),
+            trace: false,
+            hints: Hints::default(),
+        })
         .send()
         .await?;
     if !resp.status().is_success() {
@@ -106,7 +110,7 @@ async fn solve_once(
     route: &str,
     service: &str,
     text: &str,
-    prefer: Option<&str>,
+    hints: &Hints,
     timeout: Duration,
     trace: bool,
     steps: &mut Vec<String>,
@@ -114,7 +118,11 @@ async fn solve_once(
     let resp = client
         .post(format!("http://{}/{route}", addr()))
         .timeout(timeout)
-        .json(&SolveRequest { text: text.to_string(), trace, prefer: prefer.map(String::from) })
+        .json(&SolveRequest {
+            text: text.to_string(),
+            trace,
+            hints: hints.clone(),
+        })
         .send()
         .await?;
     let status = resp.status();
@@ -138,12 +146,22 @@ pub async fn solve(
     client: &reqwest::Client,
     service: &str,
     text: &str,
-    prefer: Option<&str>,
+    hints: &Hints,
     timeout: Duration,
     trace: bool,
     steps: &mut Vec<String>,
 ) -> Result<SolveResponse> {
-    call(client, &format!("s/{service}"), service, text, prefer, timeout, trace, steps).await
+    call(
+        client,
+        &format!("s/{service}"),
+        service,
+        text,
+        hints,
+        timeout,
+        trace,
+        steps,
+    )
+    .await
 }
 
 pub async fn chat(
@@ -153,7 +171,17 @@ pub async fn chat(
     trace: bool,
     steps: &mut Vec<String>,
 ) -> Result<SolveResponse> {
-    call(client, "chat", "local model", text, None, timeout, trace, steps).await
+    call(
+        client,
+        "chat",
+        "local model",
+        text,
+        &Hints::default(),
+        timeout,
+        trace,
+        steps,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -162,22 +190,30 @@ async fn call(
     route: &str,
     service: &str,
     text: &str,
-    prefer: Option<&str>,
+    hints: &Hints,
     timeout: Duration,
     trace: bool,
     steps: &mut Vec<String>,
 ) -> Result<SolveResponse> {
     ensure(client).await?;
-    match solve_once(client, route, service, text, prefer, timeout, trace, steps).await {
-        Err(e) if e.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_connect() || r.is_request()) => {
+    match solve_once(client, route, service, text, hints, timeout, trace, steps).await {
+        Err(e)
+            if e.downcast_ref::<reqwest::Error>()
+                .is_some_and(|r| r.is_connect() || r.is_request()) =>
+        {
             ensure(client).await?;
-            solve_once(client, route, service, text, prefer, timeout, trace, steps).await
+            solve_once(client, route, service, text, hints, timeout, trace, steps).await
         }
-        Err(e) if e.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_timeout()) => Err(anyhow!(
-            "{service} did not answer within {}s (model still loading? see `oh logs`, {})",
-            timeout.as_secs(),
-            log_path().display()
-        )),
+        Err(e)
+            if e.downcast_ref::<reqwest::Error>()
+                .is_some_and(|r| r.is_timeout()) =>
+        {
+            Err(anyhow!(
+                "{service} did not answer within {}s (model still loading? see `oh logs`, {})",
+                timeout.as_secs(),
+                log_path().display()
+            ))
+        }
         r => r,
     }
 }
