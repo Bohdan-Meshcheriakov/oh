@@ -5,7 +5,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::LazyLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use crate::util::now_secs;
+use std::time::Duration;
 
 const UNITS_TSV: &str = include_str!("../../data/units.tsv");
 const CURRENCIES_TSV: &str = include_str!("../../data/currencies.tsv");
@@ -570,10 +571,6 @@ pub struct Rates {
     pub rates: HashMap<String, f64>,
 }
 
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
 fn rates_path() -> std::path::PathBuf {
     cache_dir().join("rates.json")
 }
@@ -602,8 +599,8 @@ fn from_er_api() -> Result<Rates> {
     }
     let rates: HashMap<String, f64> = serde_json::from_value(v.get("rates").cloned().ok_or_else(|| anyhow!("no rates"))?)?;
     Ok(Rates {
-        at: now(),
-        updated: v.get("time_last_update_unix").and_then(|t| t.as_u64()).unwrap_or_else(now),
+        at: now_secs(),
+        updated: v.get("time_last_update_unix").and_then(|t| t.as_u64()).unwrap_or_else(now_secs),
         source: "exchangerate-api.com".into(),
         rates,
     })
@@ -633,9 +630,9 @@ fn from_ecb() -> Result<Rates> {
     let updated = ECB_TIME
         .captures(&xml)
         .map(|c| days_from_civil(c[1].parse().unwrap_or(1970), c[2].parse().unwrap_or(1), c[3].parse().unwrap_or(1)) as u64 * 86400 + 16 * 3600)
-        .unwrap_or_else(now);
+        .unwrap_or_else(now_secs);
     Ok(Rates {
-        at: now(),
+        at: now_secs(),
         updated,
         source: "European Central Bank".into(),
         rates: eur.into_iter().map(|(k, v)| (k, v / usd)).collect(),
@@ -647,11 +644,7 @@ pub fn refresh() -> Result<Rates> {
         eprintln!("oh: exchange rates: {e:#}, trying the ECB");
         from_ecb()
     })?;
-    let p = rates_path();
-    std::fs::create_dir_all(p.parent().unwrap_or(&cache_dir()))?;
-    let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string(&r)?)?;
-    std::fs::rename(&tmp, &p)?;
+    crate::util::write_atomic(&rates_path(), serde_json::to_string(&r)?)?;
     Ok(r)
 }
 
@@ -660,7 +653,7 @@ const USE_UNTIL: u64 = 24 * 3600;
 
 fn rates() -> Result<Rates> {
     match load() {
-        Some(r) if now().saturating_sub(r.at) < USE_UNTIL => Ok(r),
+        Some(r) if now_secs().saturating_sub(r.at) < USE_UNTIL => Ok(r),
         old => match refresh() {
             Ok(r) => Ok(r),
             Err(e) => old.ok_or_else(|| anyhow!("Couldn't get exchange rates: {e:#}")),
@@ -670,7 +663,7 @@ fn rates() -> Result<Rates> {
 
 pub fn keep_fresh() {
     loop {
-        if load().is_none_or(|r| now().saturating_sub(r.at) >= REFRESH_AFTER)
+        if load().is_none_or(|r| now_secs().saturating_sub(r.at) >= REFRESH_AFTER)
             && let Err(e) = refresh()
         {
             eprintln!("oh: exchange rates: {e:#}");

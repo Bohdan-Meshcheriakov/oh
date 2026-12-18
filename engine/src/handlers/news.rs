@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use crate::util::{now_secs, write_atomic};
+use std::time::Duration;
 
 const SHOW: usize = 5;
 const SHOW_EACH: usize = 3;
@@ -143,10 +144,6 @@ pub struct Related {
 struct Cached {
     at: u64,
     items: Vec<Item>,
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn ttl() -> u64 {
@@ -396,21 +393,12 @@ pub struct Prefs {
     pub topics: Vec<Topic>,
 }
 
-pub fn prefs_path() -> PathBuf {
-    crate::config::config_dir().join("news.json")
-}
-
 pub fn prefs() -> Option<Prefs> {
-    serde_json::from_str(&std::fs::read_to_string(prefs_path()).ok()?).ok()
+    crate::settings::load().news
 }
 
 pub fn save_prefs(p: &Prefs) -> Result<()> {
-    let path = prefs_path();
-    std::fs::create_dir_all(path.parent().unwrap_or(&crate::config::config_dir()))?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(p)?)?;
-    std::fs::rename(&tmp, &path)?;
-    Ok(())
+    crate::settings::update(|s| s.news = Some(p.clone()))
 }
 
 pub fn default_lang(cc: &str) -> &'static str {
@@ -673,19 +661,12 @@ fn cache_path(key: &str) -> PathBuf {
             }
         })
         .collect();
-    cache_dir().join("news").join(format!("{k}.json"))
+    cache_dir().join("news").join("feeds").join(format!("{k}.json"))
 }
 
 fn store(key: &str, items: &[Item]) {
-    let p = cache_path(key);
-    if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
     if let Ok(s) = serde_json::to_string(&Cached { at: now_secs(), items: items.to_vec() }) {
-        let tmp = p.with_extension("tmp");
-        if std::fs::write(&tmp, s).is_ok() {
-            let _ = std::fs::rename(&tmp, &p);
-        }
+        let _ = write_atomic(&cache_path(key), s);
     }
 }
 
@@ -785,20 +766,35 @@ pub const DIGEST_EVERY: u64 = 4 * 3600;
 const DIGEST_SHOWN: u64 = 6 * 3600;
 
 fn digest_path() -> PathBuf {
-    cache_dir().join("news-digest.json")
+    cache_dir().join("news").join("digest.json")
+}
+
+fn tidy_old() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = cache_dir().join("news");
+        let old = cache_dir().join("news-digest.json");
+        if old.exists() && std::fs::create_dir_all(&dir).is_ok() {
+            let _ = std::fs::rename(&old, digest_path());
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file() && p != digest_path() {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    });
 }
 
 pub fn digest() -> Option<Digest> {
+    tidy_old();
     serde_json::from_str(&std::fs::read_to_string(digest_path()).ok()?).ok()
 }
 
 pub fn save_digest(d: &Digest) -> Result<()> {
-    let p = digest_path();
-    std::fs::create_dir_all(p.parent().unwrap_or(&cache_dir()))?;
-    let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(d)?)?;
-    std::fs::rename(&tmp, &p)?;
-    Ok(())
+    tidy_old();
+    write_atomic(&digest_path(), serde_json::to_string_pretty(d)?)
 }
 
 pub fn page_keys() -> Vec<String> {
@@ -940,8 +936,9 @@ fn title_case(s: &str) -> String {
 }
 
 fn prune() {
+    tidy_old();
     let now = now_secs();
-    let Ok(rd) = std::fs::read_dir(cache_dir().join("news")) else {
+    let Ok(rd) = std::fs::read_dir(cache_dir().join("news").join("feeds")) else {
         return;
     };
     for e in rd.flatten() {

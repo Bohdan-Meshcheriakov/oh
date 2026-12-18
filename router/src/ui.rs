@@ -179,17 +179,6 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn truncates_with_ellipsis() {
-        assert_eq!(truncate("abcdef", 4), "abc…");
-        assert_eq!(truncate("abc", 4), "abc");
-    }
-}
-
 static MD_LINK: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)").unwrap());
 
@@ -204,4 +193,15 @@ pub fn links(s: &str) -> String {
             format!("\x1b]8;;{}\x1b\\{text}\x1b]8;;\x1b\\", &c[2])
         })
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncates_with_ellipsis() {
+        assert_eq!(truncate("abcdef", 4), "abc…");
+        assert_eq!(truncate("abc", 4), "abc");
+    }
 }

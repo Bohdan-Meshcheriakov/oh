@@ -2,7 +2,9 @@ pub mod config;
 pub mod geo;
 pub mod handlers;
 pub mod model;
+pub mod settings;
 pub mod trace;
+pub mod util;
 
 use anyhow::{Result, anyhow};
 use axum::extract::{Path, State};
@@ -17,7 +19,8 @@ use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+use util::now_secs;
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:7410";
 const LOAD_RETRY_AFTER: Duration = Duration::from_secs(10);
@@ -88,10 +91,6 @@ pub fn build_id() -> String {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn panic_msg(p: Box<dyn std::any::Any + Send>) -> String {

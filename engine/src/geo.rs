@@ -1,4 +1,4 @@
-use crate::config::{cache_dir, config_dir};
+use crate::config::cache_dir;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -46,13 +46,8 @@ pub enum Home {
     Declined,
 }
 
-pub fn home_path() -> PathBuf {
-    config_dir().join("location.json")
-}
-
 pub fn home() -> Option<Home> {
-    let src = std::fs::read_to_string(home_path()).ok()?;
-    serde_json::from_str(&src).ok()
+    crate::settings::load().home
 }
 
 pub fn home_place() -> Option<Place> {
@@ -63,20 +58,7 @@ pub fn home_place() -> Option<Place> {
 }
 
 pub fn save_home(h: &Home) -> Result<()> {
-    std::fs::create_dir_all(config_dir())?;
-    let p = home_path();
-    let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(h)?)?;
-    std::fs::rename(&tmp, &p)?;
-    Ok(())
-}
-
-pub fn forget_home() -> Result<bool> {
-    match std::fs::remove_file(home_path()) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e.into()),
-    }
+    crate::settings::update(|s| s.home = Some(h.clone()))
 }
 
 pub fn fold(s: &str) -> String {
@@ -264,12 +246,7 @@ fn save_countries(info: &str) -> Result<()> {
     if out.is_empty() {
         bail!("GeoNames country list came back empty");
     }
-    let p = countries_path();
-    std::fs::create_dir_all(p.parent().unwrap_or(&cache_dir()))?;
-    let tmp = p.with_extension("tsv.tmp");
-    std::fs::write(&tmp, out)?;
-    std::fs::rename(&tmp, &p)?;
-    Ok(())
+    crate::util::write_atomic(&countries_path(), out)
 }
 
 fn countries() -> String {
@@ -320,12 +297,7 @@ fn download() -> Result<()> {
     if out.is_empty() {
         return Err(anyhow!("GeoNames city list came back empty"));
     }
-    let p = data_path();
-    std::fs::create_dir_all(p.parent().unwrap_or(&cache_dir()))?;
-    let tmp = p.with_extension("tsv.tmp");
-    std::fs::write(&tmp, out)?;
-    std::fs::rename(&tmp, &p)?;
-    Ok(())
+    crate::util::write_atomic(&data_path(), out)
 }
 
 fn usable_key(k: &str) -> bool {

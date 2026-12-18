@@ -1,30 +1,14 @@
 use crate::{anim, daemon, ui};
 use anyhow::{Result, anyhow, bail};
-use oh_engine::config::config_dir;
+use oh_engine::settings;
 use oh_engine::trace::human;
-use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub const INSTRUCTION: &str = "Answer in one or two short sentences. Plain text, no markdown.";
 const TIMEOUT: Duration = Duration::from_secs(90);
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(600);
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum Choice {
-    Cli { name: String, cmd: Vec<String> },
-    Local,
-}
-
-impl Choice {
-    pub fn name(&self) -> &str {
-        match self {
-            Choice::Cli { name, .. } => name,
-            Choice::Local => "local model",
-        }
-    }
-}
+pub use oh_engine::settings::Choice;
 
 pub struct Answer {
     pub text: String,
@@ -61,21 +45,12 @@ const KNOWN: &[Known] = &[
     },
 ];
 
-pub fn path() -> PathBuf {
-    config_dir().join("llm.json")
-}
-
 pub fn saved() -> Option<Choice> {
-    serde_json::from_str(&std::fs::read_to_string(path()).ok()?).ok()
+    settings::load().fallback
 }
 
 fn save(c: &Choice) -> Result<()> {
-    std::fs::create_dir_all(config_dir())?;
-    let p = path();
-    let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(c)?)?;
-    std::fs::rename(&tmp, &p)?;
-    Ok(())
+    settings::update(|s| s.fallback = Some(c.clone()))
 }
 
 pub fn describe() -> String {
@@ -165,7 +140,7 @@ pub async fn complete(cmd: &[String], p: &str) -> Result<String> {
 pub async fn complete_within(cmd: &[String], p: &str, limit: Duration) -> Result<String> {
     let (bin, rest) = cmd
         .split_first()
-        .ok_or_else(|| anyhow!("empty command in {}", path().display()))?;
+        .ok_or_else(|| anyhow!("empty command in {}", settings::path().display()))?;
     let args: Vec<String> = rest.iter().map(|a| a.replace("{prompt}", p)).collect();
     let child = tokio::process::Command::new(bin)
         .args(&args)

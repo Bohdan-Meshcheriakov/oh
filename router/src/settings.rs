@@ -1,7 +1,7 @@
 use crate::jev::Jev;
 use crate::{here, llm, ui};
 use anyhow::{Result, bail};
-use oh_engine::config::config_dir;
+use oh_engine::settings as store;
 use oh_engine::geo::{self, Home, Place};
 use oh_engine::handlers::news::{self, Prefs};
 use oh_engine::handlers::topics::{self, Topic};
@@ -10,16 +10,12 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-fn marker() -> PathBuf {
-    config_dir().join("setup.done")
-}
-
 pub fn done() -> bool {
-    marker().exists()
+    store::load().done
 }
 
 pub fn path() -> PathBuf {
-    config_dir().join("config.toml")
+    store::path()
 }
 
 const ERR: &str = "# ! ";
@@ -235,16 +231,17 @@ pub async fn edit(first: bool) -> Result<()> {
             return Ok(());
         }
     }
-    std::fs::create_dir_all(config_dir())?;
     let file = path();
-    std::fs::write(&file, &text)?;
+    store::write_user(&text, &store::load())?;
     let mut state = state;
     loop {
+        let saved = store::load();
         open(&ed, &file)?;
-        let now = std::fs::read_to_string(&file)?;
+        let now = format!("{}\n", store::user_part(&std::fs::read_to_string(&file)?));
+        store::write_user(&now, &saved)?;
         if now.lines().all(|l| l.trim().is_empty() || l.trim_start().starts_with('#')) {
             ui::note("Empty file, nothing changed.");
-            std::fs::write(&file, state.render())?;
+            store::write_user(&state.render(), &store::load())?;
             return Ok(());
         }
         if now == text && !first {
@@ -269,13 +266,13 @@ pub async fn edit(first: bool) -> Result<()> {
         for e in &errors {
             ui::fail(e);
         }
-        std::fs::write(&file, with_errors(&keep, &errors))?;
+        store::write_user(&with_errors(&keep, &errors), &store::load())?;
         if here::ask_line("Press Enter to fix it in the editor… ")?.is_none() {
             return Ok(());
         }
     }
-    std::fs::write(&file, state.render())?;
-    std::fs::write(marker(), "")?;
+    store::update(|s| s.done = true)?;
+    store::write_user(&state.render(), &store::load())?;
     ui::ok(&format!("Location: {}", here::describe(&geo::home())));
     ui::ok(&format!("News: {}", describe()));
     ui::ok(&format!("Fallback: {}", llm::describe()));

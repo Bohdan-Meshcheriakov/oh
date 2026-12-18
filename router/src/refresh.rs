@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use oh_engine::util::{now_secs, write_atomic};
+use std::time::Duration;
 
 const RATES_EVERY: u64 = 6 * 3600;
 const LOCK_STALE: u64 = 30 * 60;
@@ -17,10 +18,6 @@ pub struct Status {
     pub at: u64,
     pub ok: bool,
     pub steps: Vec<String>,
-}
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn status_path() -> PathBuf {
@@ -49,13 +46,13 @@ fn lock() -> Option<Lock> {
     let stale = std::fs::read_to_string(&p)
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
-        .is_some_and(|t| now().saturating_sub(t) > LOCK_STALE);
+        .is_some_and(|t| now_secs().saturating_sub(t) > LOCK_STALE);
     if stale {
         let _ = std::fs::remove_file(&p);
     }
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&p).ok()?;
     use std::io::Write;
-    let _ = write!(f, "{}", now());
+    let _ = write!(f, "{}", now_secs());
     Some(Lock(p))
 }
 
@@ -74,7 +71,7 @@ pub async fn run(force: bool) -> Result<ExitCode> {
     let mut steps = Vec::new();
     let mut ok = true;
     if uses(&config, "convert") {
-        let due = force || convert::load().is_none_or(|r| now().saturating_sub(r.at) >= RATES_EVERY);
+        let due = force || convert::load().is_none_or(|r| now_secs().saturating_sub(r.at) >= RATES_EVERY);
         if due {
             match tokio::task::spawn_blocking(convert::refresh).await? {
                 Ok(r) => steps.push(format!("rates: {} currencies from {}", r.rates.len(), r.source)),
@@ -108,8 +105,8 @@ pub async fn run(force: bool) -> Result<ExitCode> {
             steps.push("news: summaries fresh".into());
         }
     }
-    let st = Status { at: now(), ok, steps };
-    let _ = std::fs::write(status_path(), serde_json::to_string(&st)?);
+    let st = Status { at: now_secs(), ok, steps };
+    let _ = write_atomic(&status_path(), serde_json::to_string(&st)?);
     println!("oh refresh {}: {}", if ok { "ok" } else { "partly failed" }, st.steps.join("; "));
     Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
@@ -176,14 +173,14 @@ async fn summarize() -> Result<String> {
     if done == 0 {
         return Err(anyhow!("{name} summarized nothing"));
     }
-    news::save_digest(&news::Digest { at: now(), by: name.clone(), lang, sections })?;
+    news::save_digest(&news::Digest { at: now_secs(), by: name.clone(), lang, sections })?;
     Ok(format!("news: {done} of {n} stories summarized by {name}"))
 }
 
 pub fn describe() -> String {
     match last() {
         Some(s) => {
-            let age = now().saturating_sub(s.at);
+            let age = now_secs().saturating_sub(s.at);
             let ago = if age < 3600 { format!("{} min ago", (age / 60).max(1)) } else { format!("{} h ago", age / 3600) };
             format!("{ago}, {}", if s.ok { "ok".to_string() } else { format!("failed: {}", s.steps.join("; ")) })
         }

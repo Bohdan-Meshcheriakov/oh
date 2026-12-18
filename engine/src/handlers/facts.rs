@@ -8,7 +8,8 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use crate::util::now_secs;
+use std::time::{Duration, SystemTime};
 use tantivy::collector::TopDocs;
 use tantivy::query::{BooleanQuery, FuzzyTermQuery, Occur, Query, QueryParser, TermQuery};
 use tantivy::schema::{FAST, Field, INDEXED, IndexRecordOption, STORED, STRING, Schema, TEXT, Value};
@@ -775,10 +776,6 @@ fn rest_enabled() -> bool {
 
 fn api_url() -> String {
     std::env::var("OH_WIKI_API").unwrap_or_else(|_| "https://en.wikipedia.org/w/api.php".into())
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn direct_open(hits: &[Hit], topic: &str, aspect: &str) -> Option<(String, &'static str, String)> {

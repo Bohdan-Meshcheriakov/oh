@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use crate::util::{now_secs, write_atomic};
+use std::time::Duration;
 
 const MAX_PLACE_WORDS: usize = 4;
 const PREPS: [&str; 5] = ["in", "for", "at", "near", "around"];
@@ -229,10 +230,6 @@ struct Cached {
     forecast: Forecast,
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
 fn ttl() -> u64 {
     let h = std::env::var("OH_WEATHER_TTL_H").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(12.0);
     (h.max(0.0) * 3600.0) as u64
@@ -262,14 +259,8 @@ pub fn refresh(p: &Place, imperial: bool) -> Result<Forecast> {
         .into_body()
         .read_to_string()?;
     let forecast: Forecast = serde_json::from_str(&body).context("weather service sent an unexpected answer")?;
-    let path = cache_path(p, imperial);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     let c = Cached { fetched: now_secs(), place: p.clone(), forecast };
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string(&c)?)?;
-    std::fs::rename(&tmp, &path)?;
+    write_atomic(&cache_path(p, imperial), serde_json::to_string(&c)?)?;
     Ok(c.forecast)
 }
 
