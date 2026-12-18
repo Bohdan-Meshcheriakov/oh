@@ -134,9 +134,9 @@ fn home_or_bail(home: &Option<Home>) -> Result<Place> {
     match home {
         Some(Home::Set(p)) => Ok(p.clone()),
         Some(Home::Declined) => {
-            bail!("You chose not to save a location. Name a place (weather in Lviv), or run `oh here` to set one")
+            bail!("You chose not to save a location. Name a place (weather in Lviv), or run `oh config` to set one")
         }
-        None => bail!("No location saved yet. Run `oh here` to set it, or name a place: weather in Lviv"),
+        None => bail!("No location saved yet. Run `oh config` to set it, or name a place: weather in Lviv"),
     }
 }
 

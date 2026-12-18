@@ -5,6 +5,7 @@ pub mod calc;
 pub mod facts;
 pub mod math;
 pub mod news;
+pub mod topics;
 pub mod weather;
 
 pub fn fast_path(handler: Option<&str>, text: &str) -> Option<String> {

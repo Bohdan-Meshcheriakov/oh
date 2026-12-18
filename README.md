@@ -85,9 +85,7 @@ oh -v "add 15 and 27 then double it"
 oh -s math "half of 30"
 oh -r "2^10"
 oh services
-oh setup
-oh here
-oh llm
+oh config
 oh logs
 ```
 
@@ -101,7 +99,7 @@ Exact decimal arithmetic (`0.1 + 0.2 = 0.3`, 28 digits): `+ - * / ^ ( )`, `!`, `
 
 Now, today, tonight, tomorrow, a weekday, the weekend or the week ahead, at your location or a named city (`will it rain tomorrow`, `weather in Lviv this weekend`, `kyiv weather`). Answers are short: temperatures, sky, chance and amount of rain or snow, strong wind.
 
-Your location is asked once, on your first weather question in a terminal, or any time with `oh here [city]`. oh finds the city in the [GeoNames](https://www.geonames.org/) list of cities over 15,000 people (any spelling or language: `Kyiv`, `Kiev`, `Київ`; add a region or country to narrow it: `paris texas`), ranks the matches with Jev and you confirm one; `0` saves no location. Without one, weather still works for named places. `oh here --forget` clears it.
+Your location is set on the first run or with `oh config`, or asked on your first weather question. oh finds the city in the [GeoNames](https://www.geonames.org/) list of cities over 15,000 people (any spelling or language: `Kyiv`, `Kiev`, `Київ`; add a region or country to narrow it: `paris texas`), ranks the matches with Jev and asks you only when it is unsure. An empty location saves none; weather still works for named places.
 
 Forecasts come from [Open-Meteo](https://open-meteo.com/) (no key) and are kept 12 hours per place (`OH_WEATHER_TTL_H`), so most answers are instant; an older forecast is still used while a fresh one downloads in the background. Units are °F/mph/inch when your saved location is in the US, otherwise °C/km/h/mm.
 
@@ -121,14 +119,15 @@ Text from Wikipedia is [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa
 
 `news` (or `world news`, `local news`, `headlines`) gives one page: your city, the world and every topic you follow, in your news language, with source and age. `latest on openai` or `news about bitcoin` gives one topic.
 
-- Chosen once, on the first run, after your location (`oh setup` to change): the news language, with your country's languages first, then English, or type any of the ~40 languages Google News has an edition in; then the topics you follow (type one, pick from the matches or keep what you typed, as many as you like).
-- Business, Technology, Science, Health, Sports and Entertainment come from Google News' own sections of your edition; any other topic is a search in your language.
+- Set in `oh config`: `news_language` (your country's languages are suggested, any of the ~40 Google News editions works) and `topics`, in your own words, several per line allowed (`"EU, Japan, AI and chess"`). Delete a line to stop following it.
+- New topics are split into topics and places by your fallback AI, or, with the private local model, matched locally against a built-in list of ~1,360 news topics and places: [IPTC Media Topics](https://iptc.org/standards/media-topics/), every country, regions (EU, Middle East, Balkans…) and common tech and sports topics, with names in all news languages from [Wikidata](https://www.wikidata.org/). When a word fits several entries, Jev picks, and asks you when it is unsure. Words that fit nothing are kept as you typed them.
+- Business, Technology, Science, Health, Sports and Entertainment come from Google News' own sections of your edition; other topics and places are a search in your language and in English (`"Європейський Союз" OR "European Union"`).
 - Fresh only: while it runs, the background process re-fetches every section before it is 2 hours old (`OH_NEWS_TTL_MIN`) and deletes older ones; a page asked after a longer pause is fetched again (~1-2 s), never shown stale. Headlines older than a day are left out.
 - Sources: [Google News](https://news.google.com/) RSS; [Wikipedia "In the news"](https://en.wikipedia.org/wiki/Portal:Current_events) and [GDELT](https://www.gdeltproject.org/) when Google fails, in English. `OH_NEWS_LANG` overrides the language (`en`, `uk`, …).
 
 ## When oh can't answer
 
-The first time a question isn't for any service, oh lists the AI agents it finds (Claude Code, Codex, Gemini CLI, Ollama, opencode) and asks which one to fall back to. oh checks that the tool works, saves the choice and from then on hands such questions to it with the smallest, fastest model and a "one or two sentences" instruction. The last option, also used when no agent is found, is oh's private local model (SmolLM2-360M-Instruct): less capable and answering from memory rather than sources, but nothing leaves your computer. Change with `oh llm`, clear with `oh llm --forget`. The saved command is plain JSON in `~/.config/oh/llm.json` (`{prompt}` is the question), so any other CLI works too. Scripts use it only once a choice is saved; the Claude Code hook never does (Claude answers there).
+`fallback` in `oh config` names the AI agent oh hands questions to when no service fits; the file lists the ones found on your computer (Claude Code, Codex, Gemini CLI, Ollama, opencode), and oh checks that the chosen one works. oh then hands such questions to it with the smallest, fastest model and a "one or two sentences" instruction. The last option, also used when no agent is found, is oh's private local model (SmolLM2-360M-Instruct): less capable and answering from memory rather than sources, but nothing leaves your computer. The saved command is plain JSON in `~/.config/oh/llm.json` (`{prompt}` is the question), so any other CLI works too. Scripts use it only once a choice is saved; the Claude Code hook never does (Claude answers there).
 
 ## Claude Code
 
@@ -191,7 +190,7 @@ oh sends your prompt to Jev for routing. Weather sends only coordinates of a cit
 
 Settings can also live in `~/.config/oh/.env` (see `.env.example`). Key lookup order: `JEV_API_KEY`, keychain, env file. On macOS the key goes through `/usr/bin/security`, so upgrades never trigger Keychain prompts.
 
-Location: `~/.config/oh/location.json` (`oh here`). Fallback AI: `~/.config/oh/llm.json` (`oh llm`). News language and topics: `~/.config/oh/news.json` (`oh setup`). City list and forecasts: `~/.cache/oh/geo/`, `~/.cache/oh/weather/`.
+`oh config` opens your settings in `$VISUAL`/`$EDITOR` (else nano or vi) as `~/.config/oh/config.toml`, each field with an example above it; save and close to apply. On the first run oh opens it filled with what it detected. When you save, your fallback AI agent checks what you changed: it fixes typos (`ukranian`, `springfeild`, `claud`), splits and names your topics, and when a value could mean clearly different things (which Springfield, which Mercury) oh asks you to pick, with a single keypress or your own text. Every value is then checked by oh itself (city list, news languages, agents found); what still fails is listed at the top and the editor reopens. With the private local model, or if the agent fails, oh checks the file without it. Behind it: `~/.config/oh/location.json`, `llm.json`, `news.json`. City list and forecasts: `~/.cache/oh/geo/`, `~/.cache/oh/weather/`.
 
 Logs: `~/.cache/oh/oh.log` (`oh logs`), daemon output `~/.cache/oh/serve.log`.
 
@@ -225,4 +224,4 @@ Release: bump `version` in `Cargo.toml`, commit, then `git tag v0.x.y && git pus
 
 ## License
 
-Apache-2.0. City data: [GeoNames](https://www.geonames.org/) (CC BY 4.0). Weather data: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0).
+Apache-2.0. City data: [GeoNames](https://www.geonames.org/) (CC BY 4.0). Weather data: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0). News topics: [IPTC Media Topics](https://iptc.org/standards/media-topics/) (CC BY 4.0) and [Wikidata](https://www.wikidata.org/) (CC0); rebuilt with `cargo run -p oh-engine --example build_data -- topics`.

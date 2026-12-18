@@ -28,27 +28,38 @@ async fn index() -> Result<&'static Index> {
 
 pub fn describe(h: &Option<Home>) -> String {
     match h {
-        Some(Home::Set(p)) => format!("{} (change: oh here)", p.label()),
-        Some(Home::Declined) => "not saved, you chose not to (set: oh here)".into(),
-        None => "not set, asked on your first weather question (or: oh here)".into(),
+        Some(Home::Set(p)) => p.label(),
+        Some(Home::Declined) => "none".into(),
+        None => "not set, asked on your first weather question".into(),
     }
 }
 
-pub async fn run(query: Vec<String>, forget: bool) -> Result<()> {
-    if forget {
-        if geo::forget_home()? {
-            ui::ok("Location forgotten. oh asks again on your next weather question.");
-        } else {
-            ui::note("No location saved, nothing to forget.");
-        }
-        return Ok(());
+pub async fn resolve(query: &str) -> Result<Option<Home>> {
+    let idx = index().await?;
+    let found: Vec<Place> = idx.search(query).into_iter().take(SHOW).cloned().collect();
+    if found.is_empty() {
+        anyhow::bail!("no city called \"{query}\" in the list (cities over 15,000 people); try a bigger city nearby");
     }
-    match geo::home() {
-        Some(Home::Set(p)) => ui::note(&format!("Now: {}", p.label())),
-        Some(Home::Declined) => ui::note("Now: no location (you chose not to save one)"),
-        None => {}
+    let tz = geo::system_tz();
+    let ranked = rank(query, tz.as_deref(), found).await;
+    let sure = ranked.len() == 1
+        || (ranked[0].1.unwrap_or(0.0) >= crate::UNSURE_BELOW && ranked[1].1.unwrap_or(1.0) < crate::RIVAL_AT_LEAST);
+    if sure {
+        return save(ranked[0].0.clone()).await.map(Some);
     }
-    pick(query.join(" ")).await.map(|_| ())
+    eprintln!("\"{query}\":");
+    show(&ranked);
+    match ui::choose("Press a number, or type another city: ", ranked.len(), true, true)? {
+        ui::Picked::Default => save(ranked[0].0.clone()).await.map(Some),
+        ui::Picked::Num(0) => decline(),
+        ui::Picked::Num(n) => save(ranked[n - 1].0.clone()).await.map(Some),
+        ui::Picked::Text(t) => pick(t).await,
+        ui::Picked::Cancel => Ok(None),
+    }
+}
+
+pub async fn keep(p: Place) -> Result<()> {
+    save(p).await.map(|_| ())
 }
 
 pub async fn pick(initial: String) -> Result<Option<Home>> {
@@ -80,9 +91,9 @@ pub async fn pick(initial: String) -> Result<Option<Home>> {
         let ranked = rank(&query, tz.as_deref(), found).await;
         show(&ranked);
         match ui::choose("Press a number, or type another city: ", ranked.len(), true, true)? {
-            ui::Picked::Default => return save(ranked[0].0.clone()).await,
+            ui::Picked::Default => return save(ranked[0].0.clone()).await.map(Some),
             ui::Picked::Num(0) => return decline(),
-            ui::Picked::Num(n) => return save(ranked[n - 1].0.clone()).await,
+            ui::Picked::Num(n) => return save(ranked[n - 1].0.clone()).await.map(Some),
             ui::Picked::Text(t) if t == "-" => return decline(),
             ui::Picked::Text(t) => query = t,
             ui::Picked::Cancel => return Ok(None),
@@ -145,21 +156,21 @@ fn show(ranked: &[(Place, Option<f64>)]) {
     eprintln!("  {}", ui::dim("0  Don't save my location"));
 }
 
-async fn save(p: Place) -> Result<Option<Home>> {
+async fn save(p: Place) -> Result<Home> {
     let h = Home::Set(p.clone());
     geo::save_home(&h)?;
-    ui::ok(&format!("Saved: {}. Weather questions use it now; change it with `oh here`.", p.label()));
+    ui::ok(&format!("Location: {}. Change it with `oh config`.", p.label()));
     let imperial = p.imperial();
     match tokio::task::spawn_blocking(move || weather::refresh(&p, imperial)).await? {
         Ok(_) => ui::note("Forecast downloaded, answers are instant now."),
         Err(e) => ui::note(&format!("Couldn't get the forecast yet ({e:#}), will retry on the next question.")),
     }
-    Ok(Some(h))
+    Ok(h)
 }
 
 fn decline() -> Result<Option<Home>> {
     geo::save_home(&Home::Declined)?;
-    ui::ok("No location saved. Weather still works for named places (weather in Lviv); set one any time with `oh here`.");
+    ui::ok("No location saved. Weather still works for named places (weather in Lviv); set one any time with `oh config`.");
     Ok(Some(Home::Declined))
 }
 

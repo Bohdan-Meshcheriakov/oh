@@ -80,16 +80,23 @@ fn save(c: &Choice) -> Result<()> {
 
 pub fn describe() -> String {
     match saved() {
-        Some(Choice::Cli { name, .. }) => format!("{name} (change: oh llm)"),
-        Some(Choice::Local) => format!("private local model {} (change: oh llm)", oh_engine::CHAT_MODEL),
-        None => "not set, asked the first time oh has no answer (or: oh llm)".into(),
+        Some(Choice::Cli { name, .. }) => name,
+        Some(Choice::Local) => format!("private local model {}", oh_engine::CHAT_MODEL),
+        None => "not set, asked the first time oh has no answer".into(),
     }
 }
 
-fn on_path(bin: &str) -> bool {
-    let Some(paths) = std::env::var_os("PATH") else { return false };
-    let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
-    std::env::split_paths(&paths).any(|d| exts.iter().any(|e| d.join(format!("{bin}{e}")).is_file()))
+pub fn on_path(bin: &str) -> bool {
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let exts: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
+    std::env::split_paths(&paths)
+        .any(|d| exts.iter().any(|e| d.join(format!("{bin}{e}")).is_file()))
 }
 
 fn size_bytes(s: &str) -> Option<f64> {
@@ -141,9 +148,21 @@ pub fn prompt(question: &str) -> String {
 }
 
 async fn run_cli(cmd: &[String], question: &str) -> Result<String> {
-    let (bin, rest) = cmd.split_first().ok_or_else(|| anyhow!("empty command in {}", path().display()))?;
-    let p = prompt(question);
-    let args: Vec<String> = rest.iter().map(|a| a.replace("{prompt}", &p)).collect();
+    complete(cmd, &prompt(question)).await
+}
+
+pub fn agent() -> Option<(String, Vec<String>)> {
+    match saved()? {
+        Choice::Cli { name, cmd } => Some((name, cmd)),
+        Choice::Local => None,
+    }
+}
+
+pub async fn complete(cmd: &[String], p: &str) -> Result<String> {
+    let (bin, rest) = cmd
+        .split_first()
+        .ok_or_else(|| anyhow!("empty command in {}", path().display()))?;
+    let args: Vec<String> = rest.iter().map(|a| a.replace("{prompt}", p)).collect();
     let child = tokio::process::Command::new(bin)
         .args(&args)
         .current_dir(std::env::temp_dir())
@@ -168,7 +187,16 @@ async fn ask(c: &Choice, question: &str, trace: bool, steps: &mut Vec<String>) -
     match c {
         Choice::Cli { name, cmd } => {
             if trace {
-                let shown: Vec<String> = cmd.iter().map(|a| if a.is_empty() { "\"\"".into() } else { a.clone() }).collect();
+                let shown: Vec<String> = cmd
+                    .iter()
+                    .map(|a| {
+                        if a.is_empty() {
+                            "\"\"".into()
+                        } else {
+                            a.clone()
+                        }
+                    })
+                    .collect();
                 steps.push(format!("fallback command: {}", shown.join(" ")));
                 steps.push(format!("fallback input:\n{}", prompt(question)));
             }
@@ -203,24 +231,24 @@ pub async fn answer(question: &str, interactive: bool, trace: bool, steps: &mut 
     Some(r)
 }
 
-pub async fn run(forget: bool) -> Result<()> {
-    if forget {
-        match std::fs::remove_file(path()) {
-            Ok(()) => ui::ok("Fallback cleared. oh asks again the next time it has no answer."),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => ui::note("Nothing saved, nothing to forget."),
-            Err(e) => return Err(e.into()),
-        }
-        return Ok(());
+pub fn found() -> Vec<(String, Choice)> {
+    detect()
+}
+
+pub fn set(c: &Choice) -> Result<()> {
+    save(c)
+}
+
+pub async fn works(c: &Choice) -> Result<()> {
+    match c {
+        Choice::Cli { cmd, .. } => run_cli(cmd, "Reply with the word ok.").await.map(|_| ()),
+        Choice::Local => Ok(()),
     }
-    if saved().is_some() {
-        ui::note(&format!("Now: {}", describe()));
-    }
-    pick().await.map(|_| ())
 }
 
 fn local() -> Result<Option<Choice>> {
     save(&Choice::Local)?;
-    ui::ok("oh's private local model is the fallback now. Change it with `oh llm`.");
+    ui::ok("oh's private local model is the fallback now. Change it with `oh config`.");
     Ok(Some(Choice::Local))
 }
 
@@ -246,12 +274,14 @@ pub async fn pick() -> Result<Option<Choice>> {
             return local();
         }
         let (label, c) = &found[n - 1];
-        let Choice::Cli { name, cmd } = c else { continue };
+        let Choice::Cli { name, cmd } = c else {
+            continue;
+        };
         ui::note(&format!("Checking that {name} works…"));
         match run_cli(cmd, "Reply with the word ok.").await {
             Ok(_) => {
                 save(c)?;
-                ui::ok(&format!("{label} is oh's fallback now. Change it with `oh llm`."));
+                ui::ok(&format!("{label} is oh's fallback now. Change it with `oh config`."));
                 return Ok(Some(c.clone()));
             }
             Err(e) => ui::fail(&format!("{name} didn't respond ({e:#}). Sign in to it, or pick another.")),

@@ -7,14 +7,14 @@ mod jev;
 mod llm;
 mod log;
 mod secrets;
-mod setup;
+mod settings;
 mod share;
 mod ui;
 
 use anyhow::{Result, bail};
-use oh_engine::config::Config;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use jev::{Jev, NONE};
+use oh_engine::config::Config;
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -85,19 +85,8 @@ enum Cmd {
         #[arg(long, help = "Only show what would be sent")]
         dry_run: bool,
     },
-    #[command(about = "Set, change or forget your location for weather: oh here [city]")]
-    Here {
-        city: Vec<String>,
-        #[arg(long, help = "Forget the saved location; oh asks again on the next weather question")]
-        forget: bool,
-    },
-    #[command(about = "Choose location, news language and topics, and the fallback AI")]
-    Setup,
-    #[command(about = "Pick the AI that answers what oh can't: claude, codex, gemini, ollama, opencode or oh's local model")]
-    Llm {
-        #[arg(long, help = "Forget the choice; oh asks again on the next question it can't answer")]
-        forget: bool,
-    },
+    #[command(about = "Settings in your editor: location, news language and topics, fallback AI")]
+    Config,
     #[command(about = "Local Wikipedia data for facts: status, or build it from a leads file")]
     Facts {
         #[arg(long, help = "Build the index from a leads.jsonl(.zst) file")]
@@ -160,9 +149,7 @@ async fn dispatch(cmd: Cmd) -> Result<ExitCode> {
         Cmd::Services => services(),
         Cmd::Doctor => doctor().await,
         Cmd::Facts { build } => facts(build),
-        Cmd::Here { city, forget } => here::run(city, forget).await.map(|_| ExitCode::SUCCESS),
-        Cmd::Setup => setup::run(true).await.map(|_| ExitCode::SUCCESS),
-        Cmd::Llm { forget } => llm::run(forget).await.map(|_| ExitCode::SUCCESS),
+        Cmd::Config => settings::edit(false).await.map(|_| ExitCode::SUCCESS),
         Cmd::No { correct } => no(&correct.join(" ")),
         Cmd::Share { all, dry_run } => share::run(all, dry_run).await,
         Cmd::Login { stdin, no_verify } => login(stdin, no_verify).await,
@@ -540,8 +527,8 @@ async fn ask(a: AskArgs) -> Result<ExitCode> {
         jev_attempts: 3,
         solve_timeout: Duration::from_secs(600),
     };
-    if opts.interactive && service.is_none() && !setup::done() {
-        setup::run(false).await?;
+    if opts.interactive && service.is_none() && !settings::done() {
+        settings::edit(true).await?;
     }
     let started = std::time::Instant::now();
     let a = anim::Anim::start();
@@ -551,13 +538,17 @@ async fn ask(a: AskArgs) -> Result<ExitCode> {
         ui::note(&format!("That's a job for {name}, which isn't built yet."));
     }
     let other = match &o {
-        Ok(Outcome::NoMatch | Outcome::Planned(_)) => llm::answer(text, opts.interactive, trace, &mut t.steps).await,
+        Ok(Outcome::NoMatch | Outcome::Planned(_)) => {
+            llm::answer(text, opts.interactive, trace, &mut t.steps).await
+        }
         _ => None,
     };
     t.total_ms = Some(started.elapsed().as_millis() as u64);
     if verbose {
         let route = match (&t.choice, t.prob, t.jev_ms) {
-            (Some(c), Some(p), Some(ms)) => format!("routed to {c} (sure {:.0}%, {ms}ms)", p * 100.0),
+            (Some(c), Some(p), Some(ms)) => {
+                format!("routed to {c} (sure {:.0}%, {ms}ms)", p * 100.0)
+            }
             (Some(c), _, None) => format!("sent to {c} directly"),
             _ => "not routed".into(),
         };
@@ -591,11 +582,11 @@ async fn ask(a: AskArgs) -> Result<ExitCode> {
             }
             Some(Err(e)) => {
                 ui::fail(&format!("Not something oh can answer, and the fallback failed: {e:#}"));
-                ui::note("  change the fallback: oh llm");
+                ui::note("  change the fallback: oh config");
                 Ok(ExitCode::from(NO_MATCH))
             }
             None => {
-                ui::fail("Not something oh can answer. Ask your assistant, or pick one for oh to ask: oh llm");
+                ui::fail("Not something oh can answer. Ask your assistant, or pick one for oh to ask: oh config");
                 Ok(ExitCode::from(NO_MATCH))
             }
         },
@@ -752,8 +743,12 @@ async fn doctor() -> Result<ExitCode> {
     rows.push((true, "Background".into(), daemon));
     rows.push((true, "Location".into(), here::describe(&oh_engine::geo::home())));
     rows.push((true, "Fallback".into(), llm::describe()));
-    rows.push((true, "News".into(), setup::describe()));
-    if config.as_ref().is_ok_and(|c| c.services.iter().any(|s| !s.planned && s.handler.as_deref() == Some("facts"))) {
+    rows.push((true, "News".into(), settings::describe()));
+    if config.as_ref().is_ok_and(|c| {
+        c.services
+            .iter()
+            .any(|s| !s.planned && s.handler.as_deref() == Some("facts"))
+    }) {
         rows.push((true, "Facts data".into(), facts_status()));
     }
     if let Some(p) = oh_engine::config::env_file() {

@@ -1,3 +1,4 @@
+use super::topics::Topic;
 use crate::config::cache_dir;
 use crate::geo::{self, Place};
 use anyhow::{Context, Result, anyhow, bail};
@@ -304,7 +305,12 @@ fn normalize_code(raw: &str, cc: &str) -> String {
     let lower = raw.to_lowercase();
     let base = lower.split('-').next().unwrap_or("");
     match base {
-        "zh" if lower.contains("tw") || lower.contains("hk") || matches!(cc, "TW" | "HK" | "MO") => "zh-Hant".into(),
+        "zh" if lower.contains("tw")
+            || lower.contains("hk")
+            || matches!(cc, "TW" | "HK" | "MO") =>
+        {
+            "zh-Hant".into()
+        }
         "zh" => "zh-Hans".into(),
         "nb" | "nn" => "no".into(),
         "iw" => "he".into(),
@@ -343,53 +349,24 @@ pub fn find_langs(query: &str) -> Vec<&'static Lang> {
     LANGS.iter().filter(|l| !l.editions.is_empty()).filter(hit).take(8).collect()
 }
 
-pub fn unsupported(query: &str) -> bool {
-    let q = query.trim().to_lowercase();
-    LANGS.iter().any(|l| l.editions.is_empty() && (l.name.to_lowercase().starts_with(&q) || l.native.to_lowercase().starts_with(&q)))
+pub fn languages() -> Vec<&'static Lang> {
+    LANGS.iter().filter(|l| !l.editions.is_empty()).collect()
 }
 
-pub const SECTIONS: [(&str, &str); 6] = [
-    ("Business", "BUSINESS"),
-    ("Technology", "TECHNOLOGY"),
-    ("Science", "SCIENCE"),
-    ("Health", "HEALTH"),
-    ("Sports", "SPORTS"),
-    ("Entertainment", "ENTERTAINMENT"),
-];
-
-const INTERESTS: [&str; 44] = [
-    "AI", "Apple", "Bitcoin", "Books", "Cars", "Climate", "Crypto", "Cybersecurity", "Economy", "Education", "Elections",
-    "Energy", "Fashion", "Food", "Football", "Formula 1", "Gaming", "Google", "Linux", "Medicine", "Microsoft",
-    "Movies", "Music", "Nvidia", "Open source", "OpenAI", "Politics", "Programming", "Real estate", "Rust", "Smartphones",
-    "Space", "SpaceX", "Startups", "Stock market", "Tennis", "Tesla", "Travel", "Basketball", "War in Ukraine",
-    "Middle East", "Art", "History", "Weather",
-];
-
-pub fn suggest(query: &str) -> Vec<String> {
+pub fn unsupported(query: &str) -> bool {
     let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return Vec::new();
-    }
-    let all = SECTIONS.iter().map(|(n, _)| *n).chain(INTERESTS.iter().copied());
-    let mut starts: Vec<&str> = Vec::new();
-    let mut inside: Vec<&str> = Vec::new();
-    for t in all {
-        let l = t.to_lowercase();
-        if l.starts_with(&q) || l.split_whitespace().any(|w| w.starts_with(&q)) {
-            starts.push(t);
-        } else if q.len() >= 3 && l.contains(&q) {
-            inside.push(t);
-        }
-    }
-    starts.into_iter().chain(inside).take(5).map(String::from).collect()
+    LANGS.iter().any(|l| {
+        l.editions.is_empty()
+            && (l.name.to_lowercase().starts_with(&q) || l.native.to_lowercase().starts_with(&q))
+    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Prefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
-    #[serde(default)]
-    pub topics: Vec<String>,
+    #[serde(default, deserialize_with = "super::topics::deserialize")]
+    pub topics: Vec<Topic>,
 }
 
 pub fn prefs_path() -> PathBuf {
@@ -445,7 +422,9 @@ fn gnews_base() -> String {
 fn enc(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
             b' ' => "+".into(),
             _ => format!("%{b:02X}"),
         })
@@ -557,7 +536,7 @@ fn world(ed: &Edition) -> Feed {
 }
 
 fn local(ed: &Edition) -> Result<Feed> {
-    let p = home().ok_or_else(|| anyhow!("Set your location with `oh here` for local news"))?;
+    let p = home().ok_or_else(|| anyhow!("Set your location with `oh config` for local news"))?;
     Ok(city(&p, ed))
 }
 
@@ -592,15 +571,43 @@ fn city(p: &Place, ed: &Edition) -> Feed {
     }
 }
 
-fn topic(t: &str, ed: &Edition) -> Feed {
+pub fn search_query(t: &Topic, lang: &str) -> String {
+    let quote = |s: &str| {
+        if s.contains(' ') {
+            format!("\"{s}\"")
+        } else {
+            s.to_string()
+        }
+    };
+    match (t.entry(), &t.query) {
+        (Some(e), _) => {
+            let mut terms = Vec::new();
+            let local = e.label(lang);
+            if lang != "en" && !local.eq_ignore_ascii_case(&e.name) {
+                terms.push(quote(&local));
+            }
+            terms.push(quote(&e.name));
+            terms.extend(e.aliases.iter().take(2).map(|a| quote(a)));
+            terms.join(" OR ")
+        }
+        (None, Some(q)) => q.clone(),
+        (None, None) => t.name.clone(),
+    }
+}
+
+fn topic(t: &Topic, ed: &Edition) -> Feed {
     let q = ed.query.clone();
-    let section = SECTIONS.iter().find(|(n, _)| n.eq_ignore_ascii_case(t.trim())).map(|(_, id)| *id);
-    let text = t.trim().to_string();
+    let entry = t.entry();
+    let section = entry.and_then(|e| e.section.clone());
+    let text = search_query(t, ed.lang);
+    let label = entry
+        .map(|e| e.label(ed.lang))
+        .unwrap_or_else(|| title_case(&t.name));
     let english = ed.lang == "en";
     Feed {
-        key: format!("topic-{}-{}", slug(t), ed.query),
-        label: text.clone(),
-        fetch: Box::new(move || match section {
+        key: format!("topic-{}-{}", slug(&text), ed.query),
+        label,
+        fetch: Box::new(move || match &section {
             Some(id) => google(&format!("/headlines/section/topic/{id}?{q}")),
             None => google(&format!("/search?q={}+when:1d&{q}", enc(&text))).or_else(|e| if english { gdelt(&text) } else { Err(e) }),
         }),
@@ -623,7 +630,16 @@ fn page_feeds(ed: &Edition) -> Vec<(Feed, usize)> {
 }
 
 fn cache_path(key: &str) -> PathBuf {
-    let k: String = key.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    let k: String = key
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     cache_dir().join("news").join(format!("{k}.json"))
 }
 
@@ -716,8 +732,16 @@ fn section(f: &Feed, n: usize) -> Result<String> {
 fn page(ed: &Edition) -> Result<String> {
     let feeds = page_feeds(ed);
     let parts: Vec<Result<String>> = std::thread::scope(|sc| {
-        let hs: Vec<_> = feeds.iter().map(|(f, n)| sc.spawn(move || section(f, *n))).collect();
-        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("news fetch crashed")))).collect()
+        let hs: Vec<_> = feeds
+            .iter()
+            .map(|(f, n)| sc.spawn(move || section(f, *n)))
+            .collect();
+        hs.into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err(anyhow!("news fetch crashed")))
+            })
+            .collect()
     });
     let ok: Vec<String> = parts.iter().filter_map(|p| p.as_ref().ok().cloned()).collect();
     if ok.is_empty() {
@@ -732,7 +756,7 @@ pub fn finish(output: &str) -> Result<String> {
         Scope::All | Scope::World | Scope::Local => page(&ed),
         Scope::About(t) => {
             let label = title_case(&t);
-            let mut f = topic(&t, &ed);
+            let mut f = topic(&Topic::custom(&t, None, false), &ed);
             f.label = label;
             f.ttl = (ttl() / 4).max(600);
             f.key = format!("about-{}-{}", slug(&t), ed.query);
@@ -753,7 +777,9 @@ fn title_case(s: &str) -> String {
 
 fn prune() {
     let now = now_secs();
-    let Ok(rd) = std::fs::read_dir(cache_dir().join("news")) else { return };
+    let Ok(rd) = std::fs::read_dir(cache_dir().join("news")) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         let old = std::fs::read_to_string(&p)
@@ -871,8 +897,5 @@ mod tests {
         assert_eq!(names(find_langs("chinese")), vec!["zh-Hans", "zh-Hant"]);
         assert!(find_langs("danish").is_empty());
         assert!(unsupported("danish"));
-        assert_eq!(suggest("te"), vec!["Technology", "Tennis", "Tesla"]);
-        assert_eq!(suggest("1"), vec!["Formula 1"]);
-        assert!(suggest("").is_empty());
     }
 }
