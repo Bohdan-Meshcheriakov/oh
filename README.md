@@ -28,7 +28,7 @@ Rough numbers from an M1 MacBook, Claude Code with the hook:
 | cost | Jev routing call | one full model request |
 | arithmetic | exact decimals | usually right, not guaranteed |
 
-Every prompt oh answers is one assistant request less. Today that is math, weather, facts and news; each new service (units, currency, dates, time zones, ...) takes another class of small prompts off the assistant, so the saving grows with every service added. A local router would also remove the ~1 s routing call.
+Every prompt oh answers is one assistant request less. Today that is math (with units, times and dates), unit and currency conversion, weather, facts and news; each new service takes another class of small prompts off the assistant, so the saving grows with every service added. A local router would also remove the ~1 s routing call.
 
 ## How it works
 
@@ -94,6 +94,10 @@ oh logs
 ## Math
 
 Exact decimal arithmetic (`0.1 + 0.2 = 0.3`, 28 digits): `+ - * / ^ ( )`, `!`, `pi`, `sqrt cbrt abs round(x, digits) floor ceil min max mod sin cos tan asin acos atan log ln exp`, angles in degrees. Understands number words, `x`/`×`, decimal commas, percentages (`30% more than 5000`, `salary 4200 minus tax 18%`), rates (`100 euro at rate 1.08`), pay over time (`25/h per month`, assuming 40h weeks and 52/12 weeks a month), splitting (`120 and 45 split between 3`), geometry.
+
+Quantities with units are evaluated with [fend](https://github.com/printfn/fend): `22% of a month in days`, `3 weeks + 2 days in hours`, `350 km at 90 km/h how long`, `worked 8:30 to 17:15 with 45 min lunch`.
+
+Times and dates use your time zone (from your saved location, otherwise the system's): `what time is it in tokyo`, `3pm kyiv in new york`, `time difference between london and sydney`, `days until christmas`, `what day is 1 march 2027`, `date in 90 days`. The model writes only names (`now to [Tokyo]`, `15:00 [Kyiv] to [New York]`, `@12-25 - today to days`); oh turns each into an exact moment with the OS time-zone rules (bundled on Windows) and fend does the arithmetic, so daylight saving and zone changes are always current. Answers are relative to you: `01:05 tomorrow in Tokyo (7 h ahead of you)`.
 
 ## Weather
 

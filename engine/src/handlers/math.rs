@@ -1,4 +1,4 @@
-use super::{calc, fend};
+use super::{calc, clock, fend};
 use anyhow::Result;
 use regex::Regex;
 use std::sync::LazyLock;
@@ -345,11 +345,7 @@ fn clock(h: &str, m: Option<&str>, ap: Option<&str>) -> Option<u32> {
 }
 
 fn hm(min: u32) -> String {
-    match (min / 60, min % 60) {
-        (h, 0) => format!("{h} hours"),
-        (0, m) => format!("{m} minutes"),
-        (h, m) => format!("({h} hours + {m} minutes)"),
-    }
+    format!("{:02}:{:02}", min / 60, min % 60)
 }
 
 fn clock_span(s: &str) -> Option<String> {
@@ -363,7 +359,7 @@ fn clock_span(s: &str) -> Option<String> {
     if a == b {
         return None;
     }
-    let mut e = if b > a { format!("{} - {}", hm(b), hm(a)) } else { format!("24 hours - {} + {}", hm(a), hm(b)) };
+    let mut e = if b > a { format!("{} - {}", hm(b), hm(a)) } else { format!("{} - {} + 24 hours", hm(b), hm(a)) };
     let total = if b > a { b - a } else { 24 * 60 - a + b };
     let br = BREAK.captures(s);
     let used = c.iter().skip(1).flatten().filter(|m| m.as_str().starts_with(|c: char| c.is_ascii_digit())).count()
@@ -405,6 +401,9 @@ pub fn fast_path(text: &str) -> Option<String> {
     let mut s = format!(" {} ", text.to_lowercase());
     s = THOUSANDS.replace_all(&s, "$1$2").into_owned();
     s = DECIMAL_COMMA.replace_all(&s, "$1.$2").into_owned();
+    if let Some(e) = clock::fast_path(text).filter(|e| eval(e).is_ok()) {
+        return Some(e);
+    }
     if let Some(e) = time_rules(&s).filter(|e| eval(e).is_ok()) {
         return Some(e);
     }
@@ -456,6 +455,9 @@ fn classic(expr: &str) -> bool {
 }
 
 pub fn eval(expr: &str) -> Result<String> {
+    if clock::has_time(expr) {
+        return clock::eval(expr).map_err(|e| anyhow::anyhow!("{} ({e:#})", pretty(expr)));
+    }
     let clean = compact(expr);
     match calc::evaluate(&clean) {
         Ok(v) => Ok(calc::format(v.value)),
@@ -473,7 +475,7 @@ static FENDISH: LazyLock<Regex> =
 pub fn pretty(expr: &str) -> String {
     if !classic(expr) {
         let (body, _) = fend::split_dp(expr.trim());
-        return body.replace(" * ", " × ");
+        return body.replace(" * ", " × ").replace(['[', ']'], "");
     }
     let mut out = String::new();
     let mut prev: Option<char> = None;
@@ -598,8 +600,8 @@ mod tests {
         assert_eq!(r("worked 8:30 to 17:15 with 45 min lunch, how many hours").unwrap().1, "8 hours");
         assert_eq!(r("how long from 9:40 to 17:15").unwrap().1, "7.5833 hours (7 h 35 min)");
         assert_eq!(r("slept from 23:30 to 7:15").unwrap().1, "7.75 hours (7 h 45 min)");
-        assert_eq!(r("9am to 5pm").map(|x| x.0), Some("17 hours - 9 hours to hours".into()));
-        assert!(fast_path("9am to 5pm minus 1 hour").is_none_or(|e| !e.contains("17 hours - 9 hours")));
+        assert_eq!(r("9am to 5pm").map(|x| x.0), Some("17:00 - 09:00 to hours".into()));
+        assert!(fast_path("9am to 5pm minus 1 hour").is_none_or(|e| !e.contains("17:00 - 09:00")));
         assert_eq!(r("10:15 to 11:05 how many minutes").unwrap().1, "50 minutes");
         assert!(fast_path("5 to 7 apples").is_none());
     }

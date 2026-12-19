@@ -167,6 +167,10 @@ impl Index {
         self.places.iter().find(|p| fold(&p.country) == n).map(|p| p.cc.clone())
     }
 
+    pub fn biggest_in_country(&self, cc: &str) -> Option<&Place> {
+        self.places.iter().filter(|p| p.cc == cc).max_by_key(|p| p.pop)
+    }
+
     pub fn biggest_in_tz(&self, tz: &str) -> Option<&Place> {
         self.places.iter().filter(|p| p.tz == tz).max_by_key(|p| p.pop)
     }

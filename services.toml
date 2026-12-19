@@ -1,23 +1,24 @@
 [[service]]
 name = "math"
 summary = "Any calculation with the numbers given: \"30% more than 5000\", circle area r 5"
-description = "Any calculation where every number needed is written in the message: arithmetic, prices, totals, differences, splitting a bill, money converted at a rate given in the message, percentages of given numbers, rates over time (hourly pay to monthly or yearly, a monthly salary as an hourly rate, per day to per month, speed times time), calculations with units: a share or sum of durations ('22% of a month in days', '3 weeks + 2 days in hours'), time between two clock times, travel time from distance and speed, pace, fuel cost, counting listed items ('3 cats and 5 dogs'), sharing totals between people, geometry (areas, volumes, perimeters, Pythagoras, angles with sin/cos/tan), roots, powers, factorials, rounding. Examples: 'what's 5 + 5 x 2', 'car 5000 minus shoes 320', '30% more than 5000', '100 euro at rate 1.08', 'I earn 3000 a month, what is that per hour'"
+description = "Any calculation where every number needed is written in the message: arithmetic, prices, totals, differences, splitting a bill, money converted at a rate given in the message, percentages of given numbers, rates over time (hourly pay to monthly or yearly, a monthly salary as an hourly rate, per day to per month, speed times time), calculations with units: a share or sum of durations ('22% of a month in days', '3 weeks + 2 days in hours'), time between two clock times, times and dates: the time now here or in a city or country, a clock time in another city, time differences between places, days until or since a date, the date in N days, the weekday of a date, travel time from distance and speed, pace, fuel cost, counting listed items ('3 cats and 5 dogs'), sharing totals between people, geometry (areas, volumes, perimeters, Pythagoras, angles with sin/cos/tan), roots, powers, factorials, rounding. Examples: 'what's 5 + 5 x 2', 'car 5000 minus shoes 320', '30% more than 5000', '100 euro at rate 1.08', 'I earn 3000 a month, what is that per hour'"
 model = "bohdan-mesh/oh-math@stable"
 handler = "math"
 max_tokens = 64
-system = "Rewrite the user's request as one fend calculator expression, using only the numbers in the request. Write quantities as a number, a space and a unit (5 km, 2 hours, 30 cm, 20 °C) and convert with \"to\", never \"in\": 5 km to miles. Put a divisor that has a unit in parentheses: 350 km / (90 km/h) to hours. Percent: 30% of 80; plus 20%: 80 * (1 + 20%); 25% off: 80 * (1 - 25%); as a percentage: 45 / 60 to %. Clock times are hours plus minutes: (17 hours + 15 minutes) - (9 hours + 40 minutes) to hours. Dates: @2026-03-01 + 90 days. Round only when asked: to 2 dp. Pay rates: full time is 40 hours a week, a month is 52/12 weeks. Output only the expression."
+system = "Rewrite the user's request as one fend calculator expression, using only the numbers in the request. Write quantities as a number, a space and a unit (5 km, 2 hours, 30 cm, 20 °C) and convert with \"to\", never \"in\": 5 km to miles. Put a divisor that has a unit in parentheses: 350 km / (90 km/h) to hours. Percent: 30% of 80; plus 20%: 80 * (1 + 20%); 25% off: 80 * (1 - 25%); as a percentage: 45 / 60 to %. Times and dates: now, today, clock times as 17:15, dates as @2026-03-01 or @12-25 (next 25 December), places in brackets after a time: 17:15 - 09:40 - 45 minutes to hours; 17:00 - now to hours; now to [Tokyo]; 15:00 [Kyiv] to [New York]; 10:00 [Tokyo] (in my time); @12-25 - today to days; today + 90 days; @2027-03-01 (its weekday); hours Tokyo is ahead of New York: 00:00 [New York] - 00:00 [Tokyo] to hours. Round only when asked: to 2 dp. Pay rates: full time is 40 hours a week, a month is 52/12 weeks. Output only the expression."
 examples = []
 
 [service.constraint]
 lark = '''
 start: expr (SP "to" SP target)? (SP "to" SP dp)?
-target: UNIT (SP "/" SP UNIT)? | "%" | "hex" | "binary" | "octal" | "roman"
+target: UNIT (SP "/" SP UNIT)? | PLACE | "%" | "hex" | "binary" | "octal" | "roman"
 dp: DIGIT SP "dp"
 expr: term (SP addop SP term)*
 term: factor (SP mulop SP factor)*
 factor: "-" factor | power
 power: atom ("^" factor)?
-atom: NUM SP UNIT | NUM | PCT | PCT SP "of" SP NUM | PCT SP "of" SP NUM SP UNIT | "pi" | FUNC "(" expr ")" | "(" expr ")" | DATE
+atom: NUM SP UNIT | NUM | PCT | PCT SP "of" SP NUM | PCT SP "of" SP NUM SP UNIT | "pi" | FUNC "(" expr ")" | "(" expr ")" | moment
+moment: "now" | "today" | CLOCK (SP PLACE)? | DATE (SP CLOCK)? (SP PLACE)?
 addop: "+" | "-"
 mulop: "*" | "/" | "mod"
 SP: " "
@@ -25,7 +26,9 @@ FUNC: "sqrt" | "cbrt" | "abs" | "round" | "floor" | "ceil" | "sin" | "cos" | "ta
 UNIT: "Mbps" | "Gbps" | "hectares" | "gallons" | "hectare" | "minutes" | "seconds" | "gallon" | "inches" | "liters" | "minute" | "months" | "quarts" | "second" | "tonnes" | "acres" | "hours" | "knots" | "liter" | "miles" | "month" | "pints" | "quart" | "stone" | "tonne" | "weeks" | "yards" | "years" | "acre" | "cups" | "days" | "feet" | "floz" | "foot" | "ft^2" | "hour" | "inch" | "kcal" | "km/h" | "km^2" | "knot" | "mile" | "pint" | "tbsp" | "week" | "yard" | "year" | "GiB" | "MiB" | "bar" | "cup" | "day" | "kPa" | "kWh" | "lbs" | "m/s" | "m^2" | "mpg" | "mph" | "psi" | "tsp" | "GB" | "MB" | "TB" | "cm" | "hp" | "kJ" | "kW" | "kg" | "km" | "lb" | "ml" | "mm" | "oz" | "°C" | "°F" | "J" | "W" | "g" | "m"
 PCT: NUM "%"
 NUM: /[0-9]+(\.[0-9]+)?/
-DATE: /@[0-9]{4}-[0-9]{2}-[0-9]{2}/
+DATE: /@([0-9]{4}-)?(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])/
+CLOCK: /([01][0-9]|2[0-3]):[0-5][0-9]/
+PLACE: /\[[A-Z][A-Za-z .'\/_-]{0,39}\]/
 DIGIT: /[0-9]/
 '''
 
@@ -56,7 +59,7 @@ ASPECT: /[a-z][a-z -]{0,29}/
 [[service]]
 name = "convert"
 summary = "Units and currencies: \"5 miles to km\", 100 usd in eur, how many cups in a liter"
-description = "Converting an amount from one unit or currency to another, with no rate given in the message: length, area, volume and cooking measures, weight, temperature, speed, time units (seconds, minutes, hours, days, weeks, months, years), data size, energy, power, pressure, force, angle, fuel economy, and money between currencies at the current exchange rate. Examples: '5 miles to km', '72 f in c', 'how many cups in 2 liters', '5 ft 10 in to cm', 'how many minutes in 3.5 hours', '100 usd to eur', '$50 in yen', 'usd to uah rate'. One amount in one unit only: not sums, parts or percentages of amounts ('3 weeks + 2 days in hours', '22% of a month in days' are calculations), not calculations with a rate written in the message, not prices of goods, stocks or crypto"
+description = "Converting an amount from one unit or currency to another, with no rate given in the message: length, area, volume and cooking measures, weight, temperature, speed, time units (seconds, minutes, hours, days, weeks, months, years), data size, energy, power, pressure, force, angle, fuel economy, and money between currencies at the current exchange rate. Examples: '5 miles to km', '72 f in c', 'how many cups in 2 liters', '5 ft 10 in to cm', 'how many minutes in 3.5 hours', '100 usd to eur', '$50 in yen', 'usd to uah rate'. One amount in one unit only: not sums, parts or percentages of amounts ('3 weeks + 2 days in hours', '22% of a month in days' are calculations), not clock times, dates or time zones ('3pm kyiv in new york', 'days until christmas' are calculations), not calculations with a rate written in the message, not prices of goods, stocks or crypto"
 handler = "convert"
 
 [[service]]

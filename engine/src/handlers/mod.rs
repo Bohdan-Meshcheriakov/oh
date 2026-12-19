@@ -2,6 +2,7 @@ use anyhow::{Result, bail};
 
 pub mod aspects;
 pub mod calc;
+pub mod clock;
 pub mod convert;
 pub mod facts;
 pub mod fend;
@@ -64,6 +65,7 @@ pub fn failure(handler: Option<&str>, e: &anyhow::Error) -> String {
 
 pub fn display(handler: Option<&str>, output: &str, result: &str) -> String {
     match handler {
+        Some("math") if clock::plain(output) => result.to_string(),
         Some("math") => format!("{} = {result}", math::pretty(output)),
         Some("facts") => facts::display(result),
         Some("convert") => convert::display(output, result),
