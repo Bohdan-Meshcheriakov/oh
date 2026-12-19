@@ -1,4 +1,4 @@
-use super::calc;
+use super::{calc, fend};
 use anyhow::Result;
 use regex::Regex;
 use std::sync::LazyLock;
@@ -254,10 +254,160 @@ fn share_rule(text: &str) -> Option<String> {
     Some(format!("({})/{by}", parts.join("+")))
 }
 
+const TIME_UNITS: [(&str, &str); 7] = [
+    ("seconds", "seconds|second|secs|sec|s"),
+    ("minutes", "minutes|minute|mins|min"),
+    ("hours", "hours|hour|hrs|hr|h"),
+    ("days", "days|day|d"),
+    ("weeks", "weeks|week|wks|wk"),
+    ("months", "months|month|mos|mo"),
+    ("years", "years|year|yrs|yr|y"),
+];
+
+fn time_unit(w: &str) -> Option<&'static str> {
+    TIME_UNITS.iter().find(|(_, alts)| alts.split('|').any(|a| a == w)).map(|(u, _)| *u)
+}
+
+fn singular(u: &str) -> &str {
+    u.strip_suffix('s').unwrap_or(u)
+}
+
+const FRACTIONS: [(&str, &str); 7] = [
+    ("half", "/ 2"),
+    ("a half", "/ 2"),
+    ("a third", "/ 3"),
+    ("one third", "/ 3"),
+    ("a quarter", "/ 4"),
+    ("two thirds", "* 2 / 3"),
+    ("three quarters", "* 3 / 4"),
+];
+
+static TU: LazyLock<String> = LazyLock::new(|| {
+    let mut all: Vec<&str> = TIME_UNITS.iter().flat_map(|(_, a)| a.split('|')).collect();
+    all.sort_by_key(|a| std::cmp::Reverse(a.len()));
+    format!("({})", all.join("|"))
+});
+
+static PART_OF: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    let tu = TU.as_str();
+    let part = r"(\d+(?:\.\d+)?\s*(?:%|percent|pct)|half|a half|a third|one third|a quarter|two thirds|three quarters)";
+    [
+        format!(r"how\s+many\s+{tu}\s+(?:are|is|in|make|=|are\s+in|is\s+in)?\s*{part}\s+(?:of\s+)?(?:a|an|one|1)\s+{tu}\b"),
+        format!(r"{part}\s+(?:of\s+)?(?:a|an|one|1)\s+{tu}\s+(?:in|to|into|as|=|is\s+how\s+many)\s*{tu}\b"),
+    ]
+    .iter()
+    .map(|r| Regex::new(&format!(r"\b{r}")).unwrap())
+    .collect()
+});
+
+static DURATION_SUM: LazyLock<Regex> = LazyLock::new(|| {
+    let tu = TU.as_str();
+    Regex::new(&format!(
+        r"\b((?:\d+(?:\.\d+)?\s*{tu}\s*(?:\+|and|plus|,)?\s*){{2,}})\s*(?:in|to|into|=|as)\s*\??\s*{tu}\b"
+    ))
+    .unwrap()
+});
+
+static AMOUNT_UNIT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"(\d+(?:\.\d+)?)\s*{}\b", TU.as_str())).unwrap());
+
+fn part_expr(part: &str, from: &str, to: &str) -> Option<String> {
+    let (from, to) = (time_unit(from)?, time_unit(to)?);
+    if from == to {
+        return None;
+    }
+    let part = part.trim();
+    if let Some((_, op)) = FRACTIONS.iter().find(|(w, _)| *w == part) {
+        return Some(format!("1 {} {op} to {to}", singular(from)));
+    }
+    let n = NUMBER.find(part)?.as_str();
+    Some(format!("{n}% of 1 {} to {to}", singular(from)))
+}
+
+static CLOCK_SPAN: LazyLock<Regex> = LazyLock::new(|| {
+    let t = r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?";
+    Regex::new(&format!(r"\b{t}\s*(?:to|till|until|-|–)\s*{t}(?:\s|$|,|\?)")).unwrap()
+});
+static BREAK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d+)\s*(?:min|mins|minutes|m)\b[^\d]{0,12}?(?:lunch|break|pause)|(?:lunch|break|pause)\s*(?:of\s+)?(\d+)\s*(?:min|mins|minutes|m)\b").unwrap());
+
+static MINUTES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bmin(?:ute)?s?\b").unwrap());
+
+fn clock(h: &str, m: Option<&str>, ap: Option<&str>) -> Option<u32> {
+    let mut h: u32 = h.parse().ok()?;
+    let m: u32 = m.map_or(Some(0), |m| m.parse().ok())?;
+    match ap {
+        Some("pm") if h < 12 => h += 12,
+        Some("am") if h == 12 => h = 0,
+        _ => {}
+    }
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+fn hm(min: u32) -> String {
+    match (min / 60, min % 60) {
+        (h, 0) => format!("{h} hours"),
+        (0, m) => format!("{m} minutes"),
+        (h, m) => format!("({h} hours + {m} minutes)"),
+    }
+}
+
+fn clock_span(s: &str) -> Option<String> {
+    let c = CLOCK_SPAN.captures(s)?;
+    let has_clock = c.get(2).is_some() || c.get(3).is_some() || c.get(5).is_some() || c.get(6).is_some();
+    if !has_clock {
+        return None;
+    }
+    let a = clock(&c[1], c.get(2).map(|m| m.as_str()), c.get(3).map(|m| m.as_str()))?;
+    let b = clock(&c[4], c.get(5).map(|m| m.as_str()), c.get(6).map(|m| m.as_str()))?;
+    if a == b {
+        return None;
+    }
+    let mut e = if b > a { format!("{} - {}", hm(b), hm(a)) } else { format!("24 hours - {} + {}", hm(a), hm(b)) };
+    let total = if b > a { b - a } else { 24 * 60 - a + b };
+    let br = BREAK.captures(s);
+    let used = c.iter().skip(1).flatten().filter(|m| m.as_str().starts_with(|c: char| c.is_ascii_digit())).count()
+        + br.is_some() as usize;
+    if NUMBER.find_iter(s).count() != used {
+        return None;
+    }
+    if let Some(br) = &br {
+        let m: u32 = br.get(1).or(br.get(2))?.as_str().parse().ok()?;
+        if m >= total {
+            return None;
+        }
+        e.push_str(&format!(" - {m} minutes"));
+    }
+    let to = if MINUTES.is_match(&BREAK.replace_all(s, "")) { "minutes" } else { "hours" };
+    Some(format!("{e} to {to}"))
+}
+
+fn time_rules(s: &str) -> Option<String> {
+    if let Some(e) = clock_span(s) {
+        return Some(e);
+    }
+    if let Some(c) = PART_OF[0].captures(s) {
+        return part_expr(&c[2], &c[3], &c[1]);
+    }
+    if let Some(c) = PART_OF[1].captures(s) {
+        return part_expr(&c[1], &c[2], &c[3]);
+    }
+    let c = DURATION_SUM.captures(s)?;
+    let to = time_unit(&c[c.len() - 1])?;
+    let parts: Vec<String> = AMOUNT_UNIT
+        .captures_iter(&c[1])
+        .map(|p| Some(format!("{} {}", &p[1], time_unit(&p[2])?)))
+        .collect::<Option<_>>()?;
+    (parts.len() >= 2).then(|| format!("{} to {to}", parts.join(" + ")))
+}
+
 pub fn fast_path(text: &str) -> Option<String> {
     let mut s = format!(" {} ", text.to_lowercase());
     s = THOUSANDS.replace_all(&s, "$1$2").into_owned();
     s = DECIMAL_COMMA.replace_all(&s, "$1.$2").into_owned();
+    if let Some(e) = time_rules(&s).filter(|e| eval(e).is_ok()) {
+        return Some(e);
+    }
     if let Some(e) = pattern_rules(&s)
         .or_else(|| rate_rule(&s))
         .or_else(|| share_rule(&s))
@@ -297,13 +447,34 @@ fn replace_word(s: &str, word: &str, with: &str) -> String {
     re.replace_all(s, with).into_owned()
 }
 
-pub fn eval(expr: &str) -> Result<String> {
-    let clean: String = expr.chars().filter(|c| !c.is_whitespace()).collect();
-    let v = calc::evaluate(&clean).map_err(|e| anyhow::anyhow!("{} ({e})", pretty(&clean)))?;
-    Ok(calc::format(v.value))
+fn compact(expr: &str) -> String {
+    expr.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+fn classic(expr: &str) -> bool {
+    calc::evaluate(&compact(expr)).is_ok()
+}
+
+pub fn eval(expr: &str) -> Result<String> {
+    let clean = compact(expr);
+    match calc::evaluate(&clean) {
+        Ok(v) => Ok(calc::format(v.value)),
+        Err(e) => match fend::evaluate(expr) {
+            Ok(a) => Ok(fend::readable(&a)),
+            Err(f) if FENDISH.is_match(expr) => Err(anyhow::anyhow!("{} ({f})", pretty(expr))),
+            Err(_) => Err(anyhow::anyhow!("{} ({e})", pretty(&clean))),
+        },
+    }
+}
+
+static FENDISH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"%|@|\bto\b|\bof\b|\bmod\b|\d\s+[a-zA-Z°]").unwrap());
+
 pub fn pretty(expr: &str) -> String {
+    if !classic(expr) {
+        let (body, _) = fend::split_dp(expr.trim());
+        return body.replace(" * ", " × ");
+    }
     let mut out = String::new();
     let mut prev: Option<char> = None;
     for c in expr.chars().filter(|c| !c.is_whitespace()) {
@@ -409,6 +580,38 @@ mod tests {
         assert_eq!(r("need to send 5000$ with rate 7.21 in yuan").unwrap(), "36050");
         assert_eq!(r("send 300 euro at exchange rate 1.08").unwrap(), "324");
         assert_eq!(r("2 pictures cost 30% more than 5000"), None);
+    }
+
+    #[test]
+    fn time_units() {
+        let r = |t: &str| fast_path(t).map(|e| (e.clone(), eval(&e).unwrap()));
+        assert_eq!(r("how many days are 22% of a month").unwrap(), ("22% of 1 month to days".into(), "6.6961 days".into()));
+        assert_eq!(r("22% of a month in days").unwrap().0, "22% of 1 month to days");
+        assert_eq!(r("what is 15 percent of an hour in minutes").unwrap().1, "9 minutes");
+        assert_eq!(r("a third of a year in weeks").unwrap().0, "1 year / 3 to weeks");
+        assert_eq!(r("how many hours in half a day").unwrap().1, "12 hours");
+        assert_eq!(r("3 weeks + 2 days in hours").unwrap(), ("3 weeks + 2 days to hours".into(), "552 hours".into()));
+        assert_eq!(r("2h and 45 min in minutes").unwrap().1, "165 minutes");
+        assert_eq!(r("1 day 6 hours to hours").unwrap().1, "30 hours");
+        assert!(fast_path("22% of 80").map(|e| eval(&e).unwrap()).as_deref() == Some("17.6"));
+        assert!(fast_path("how many days until christmas").is_none());
+        assert_eq!(r("worked 8:30 to 17:15 with 45 min lunch, how many hours").unwrap().1, "8 hours");
+        assert_eq!(r("how long from 9:40 to 17:15").unwrap().1, "7.5833 hours (7 h 35 min)");
+        assert_eq!(r("slept from 23:30 to 7:15").unwrap().1, "7.75 hours (7 h 45 min)");
+        assert_eq!(r("9am to 5pm").map(|x| x.0), Some("17 hours - 9 hours to hours".into()));
+        assert!(fast_path("9am to 5pm minus 1 hour").is_none_or(|e| !e.contains("17 hours - 9 hours")));
+        assert_eq!(r("10:15 to 11:05 how many minutes").unwrap().1, "50 minutes");
+        assert!(fast_path("5 to 7 apples").is_none());
+    }
+
+    #[test]
+    fn fend_answers() {
+        assert_eq!(eval("10 mod 3").unwrap(), "1");
+        assert_eq!(eval("30% of 80").unwrap(), "24");
+        assert_eq!(eval("5 km to miles to 2 dp").unwrap(), "3.11 miles");
+        assert_eq!(pretty("2000 W * 3 hours * 30 to kWh"), "2000 W × 3 hours × 30 to kWh");
+        assert_eq!(pretty("5 km to miles to 2 dp"), "5 km to miles");
+        assert!(eval("12 in to cm").is_err());
     }
 
     #[test]

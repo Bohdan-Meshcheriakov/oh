@@ -4,6 +4,7 @@ pub mod aspects;
 pub mod calc;
 pub mod convert;
 pub mod facts;
+pub mod fend;
 pub mod math;
 pub mod news;
 pub mod topics;

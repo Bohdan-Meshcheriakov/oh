@@ -1,7 +1,7 @@
 [[service]]
 name = "math"
 summary = "Any calculation with the numbers given: \"30% more than 5000\", circle area r 5"
-description = "Any calculation where every number needed is written in the message: arithmetic, prices, totals, differences, splitting a bill, money converted at a rate given in the message, percentages of given numbers, rates over time (hourly pay to monthly or yearly, a monthly salary as an hourly rate, per day to per month, speed times time), counting listed items ('3 cats and 5 dogs'), sharing totals between people, geometry (areas, volumes, perimeters, Pythagoras, angles with sin/cos/tan), roots, powers, factorials, rounding. Examples: 'what's 5 + 5 x 2', 'car 5000 minus shoes 320', '30% more than 5000', '100 euro at rate 1.08', 'I earn 3000 a month, what is that per hour'"
+description = "Any calculation where every number needed is written in the message: arithmetic, prices, totals, differences, splitting a bill, money converted at a rate given in the message, percentages of given numbers, rates over time (hourly pay to monthly or yearly, a monthly salary as an hourly rate, per day to per month, speed times time), calculations with units: a share or sum of durations ('22% of a month in days', '3 weeks + 2 days in hours'), time between two clock times, travel time from distance and speed, pace, fuel cost, counting listed items ('3 cats and 5 dogs'), sharing totals between people, geometry (areas, volumes, perimeters, Pythagoras, angles with sin/cos/tan), roots, powers, factorials, rounding. Examples: 'what's 5 + 5 x 2', 'car 5000 minus shoes 320', '30% more than 5000', '100 euro at rate 1.08', 'I earn 3000 a month, what is that per hour'"
 model = "bohdan-mesh/oh-math@stable"
 handler = "math"
 max_tokens = 32
@@ -50,7 +50,7 @@ ASPECT: /[a-z][a-z -]{0,29}/
 [[service]]
 name = "convert"
 summary = "Units and currencies: \"5 miles to km\", 100 usd in eur, how many cups in a liter"
-description = "Converting an amount from one unit or currency to another, with no rate given in the message: length, area, volume and cooking measures, weight, temperature, speed, time units (seconds, minutes, hours, days, weeks, months, years), data size, energy, power, pressure, force, angle, fuel economy, and money between currencies at the current exchange rate. Examples: '5 miles to km', '72 f in c', 'how many cups in 2 liters', '5 ft 10 in to cm', 'how many minutes in 3.5 hours', '100 usd to eur', '$50 in yen', 'usd to uah rate'. Not calculations with a rate written in the message, not prices of goods, stocks or crypto"
+description = "Converting an amount from one unit or currency to another, with no rate given in the message: length, area, volume and cooking measures, weight, temperature, speed, time units (seconds, minutes, hours, days, weeks, months, years), data size, energy, power, pressure, force, angle, fuel economy, and money between currencies at the current exchange rate. Examples: '5 miles to km', '72 f in c', 'how many cups in 2 liters', '5 ft 10 in to cm', 'how many minutes in 3.5 hours', '100 usd to eur', '$50 in yen', 'usd to uah rate'. One amount in one unit only: not sums, parts or percentages of amounts ('3 weeks + 2 days in hours', '22% of a month in days' are calculations), not calculations with a rate written in the message, not prices of goods, stocks or crypto"
 handler = "convert"
 
 [[service]]
