@@ -4,23 +4,28 @@ summary = "Any calculation with the numbers given: \"30% more than 5000\", circl
 description = "Any calculation where every number needed is written in the message: arithmetic, prices, totals, differences, splitting a bill, money converted at a rate given in the message, percentages of given numbers, rates over time (hourly pay to monthly or yearly, a monthly salary as an hourly rate, per day to per month, speed times time), calculations with units: a share or sum of durations ('22% of a month in days', '3 weeks + 2 days in hours'), time between two clock times, travel time from distance and speed, pace, fuel cost, counting listed items ('3 cats and 5 dogs'), sharing totals between people, geometry (areas, volumes, perimeters, Pythagoras, angles with sin/cos/tan), roots, powers, factorials, rounding. Examples: 'what's 5 + 5 x 2', 'car 5000 minus shoes 320', '30% more than 5000', '100 euro at rate 1.08', 'I earn 3000 a month, what is that per hour'"
 model = "bohdan-mesh/oh-math@stable"
 handler = "math"
-max_tokens = 32
-system = "Rewrite the user's request as one math expression. Allowed: numbers, + - * / ^ ( ), ! for factorial, pi, and functions sqrt cbrt abs round floor ceil min max mod sin cos tan asin acos atan log ln exp. Angles are in degrees. Full time is 40 hours a week, a month is 52/12 weeks. Output only the expression."
+max_tokens = 64
+system = "Rewrite the user's request as one fend calculator expression, using only the numbers in the request. Write quantities as a number, a space and a unit (5 km, 2 hours, 30 cm, 20 °C) and convert with \"to\", never \"in\": 5 km to miles. Put a divisor that has a unit in parentheses: 350 km / (90 km/h) to hours. Percent: 30% of 80; plus 20%: 80 * (1 + 20%); 25% off: 80 * (1 - 25%); as a percentage: 45 / 60 to %. Clock times are hours plus minutes: (17 hours + 15 minutes) - (9 hours + 40 minutes) to hours. Dates: @2026-03-01 + 90 days. Round only when asked: to 2 dp. Pay rates: full time is 40 hours a week, a month is 52/12 weeks. Output only the expression."
 examples = []
 
 [service.constraint]
 lark = '''
-start: expr
+start: expr (" to " target)? (" to " dp)?
+target: UNIT | "minutes / km" | "%" | "hex" | "binary" | "octal" | "roman"
+dp: DIGIT " dp"
 expr: term (ADDOP term)*
-term: unary (MULOP unary)*
-unary: "-" unary | power
-power: postfix ("^" unary)?
-postfix: atom "!"?
-atom: NUM | "pi" | FUNC "(" expr ("," expr)? ")" | "(" expr ")"
-ADDOP: "+" | "-"
-MULOP: "*" | "/"
-FUNC: "sqrt" | "cbrt" | "abs" | "round" | "floor" | "ceil" | "min" | "max" | "mod" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "log" | "ln" | "exp"
+term: factor (MULOP factor)*
+factor: "-" factor | power
+power: atom ("^" factor)?
+atom: NUM " " UNIT | NUM | PCT | PCT " of " NUM | PCT " of " NUM " " UNIT | "pi" | FUNC "(" expr ")" | "(" expr ")" | DATE
+ADDOP: " + " | " - "
+MULOP: " * " | " / " | " mod "
+FUNC: "sqrt" | "cbrt" | "abs" | "round" | "floor" | "ceil" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "ln" | "log" | "exp"
+UNIT: "Mbps" | "Gbps" | "hectares" | "gallons" | "hectare" | "minutes" | "seconds" | "gallon" | "inches" | "liters" | "minute" | "months" | "quarts" | "second" | "tonnes" | "acres" | "hours" | "knots" | "liter" | "miles" | "month" | "pints" | "quart" | "stone" | "tonne" | "weeks" | "yards" | "years" | "acre" | "cups" | "days" | "feet" | "floz" | "foot" | "ft^2" | "hour" | "inch" | "kcal" | "km/h" | "km^2" | "knot" | "mile" | "pint" | "tbsp" | "week" | "yard" | "year" | "GiB" | "MiB" | "bar" | "cup" | "day" | "kPa" | "kWh" | "lbs" | "m/s" | "m^2" | "mpg" | "mph" | "psi" | "tsp" | "GB" | "MB" | "TB" | "cm" | "hp" | "kJ" | "kW" | "kg" | "km" | "lb" | "ml" | "mm" | "oz" | "°C" | "°F" | "J" | "W" | "g" | "m"
+PCT: NUM "%"
 NUM: /[0-9]+(\.[0-9]+)?/
+DATE: /@[0-9]{4}-[0-9]{2}-[0-9]{2}/
+DIGIT: /[0-9]/
 '''
 
 [[service]]
