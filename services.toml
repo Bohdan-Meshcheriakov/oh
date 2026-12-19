@@ -10,16 +10,17 @@ examples = []
 
 [service.constraint]
 lark = '''
-start: expr (" to " target)? (" to " dp)?
-target: UNIT | "minutes / km" | "%" | "hex" | "binary" | "octal" | "roman"
-dp: DIGIT " dp"
-expr: term (ADDOP term)*
-term: factor (MULOP factor)*
+start: expr (SP "to" SP target)? (SP "to" SP dp)?
+target: UNIT (SP "/" SP UNIT)? | "%" | "hex" | "binary" | "octal" | "roman"
+dp: DIGIT SP "dp"
+expr: term (SP addop SP term)*
+term: factor (SP mulop SP factor)*
 factor: "-" factor | power
 power: atom ("^" factor)?
-atom: NUM " " UNIT | NUM | PCT | PCT " of " NUM | PCT " of " NUM " " UNIT | "pi" | FUNC "(" expr ")" | "(" expr ")" | DATE
-ADDOP: " + " | " - "
-MULOP: " * " | " / " | " mod "
+atom: NUM SP UNIT | NUM | PCT | PCT SP "of" SP NUM | PCT SP "of" SP NUM SP UNIT | "pi" | FUNC "(" expr ")" | "(" expr ")" | DATE
+addop: "+" | "-"
+mulop: "*" | "/" | "mod"
+SP: " "
 FUNC: "sqrt" | "cbrt" | "abs" | "round" | "floor" | "ceil" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "ln" | "log" | "exp"
 UNIT: "Mbps" | "Gbps" | "hectares" | "gallons" | "hectare" | "minutes" | "seconds" | "gallon" | "inches" | "liters" | "minute" | "months" | "quarts" | "second" | "tonnes" | "acres" | "hours" | "knots" | "liter" | "miles" | "month" | "pints" | "quart" | "stone" | "tonne" | "weeks" | "yards" | "years" | "acre" | "cups" | "days" | "feet" | "floz" | "foot" | "ft^2" | "hour" | "inch" | "kcal" | "km/h" | "km^2" | "knot" | "mile" | "pint" | "tbsp" | "week" | "yard" | "year" | "GiB" | "MiB" | "bar" | "cup" | "day" | "kPa" | "kWh" | "lbs" | "m/s" | "m^2" | "mpg" | "mph" | "psi" | "tsp" | "GB" | "MB" | "TB" | "cm" | "hp" | "kJ" | "kW" | "kg" | "km" | "lb" | "ml" | "mm" | "oz" | "°C" | "°F" | "J" | "W" | "g" | "m"
 PCT: NUM "%"
