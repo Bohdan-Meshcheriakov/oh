@@ -1,5 +1,9 @@
 features := if shell("command -v nvcc || true") != "" { "--features cuda" } else { "" }
 
+[private]
+default:
+    @just --list
+
 install:
     cargo install --path router {{features}}
 
