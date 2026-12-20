@@ -43,6 +43,7 @@ name = "facts"
 summary = "Encyclopedia facts: \"capital of australia\", who was Ada Lovelace"
 description = "A short encyclopedia fact about a well-known person, place, country, organization, building, work, event or concept, the kind of thing the first paragraph of its Wikipedia article answers: who someone is or was, what something is, a capital, population, birth or death date, when something was built or founded, where it is, how tall it is, who wrote it, its language, currency or leader. Not news or anything that changes daily (prices, scores, weather, stock, exchange rates), not opinions, advice, comparisons, explanations of how things work, code, calculations, or anything about the user, their files or their project"
 handler = "facts"
+model = "bohdan-mesh/oh-facts@stable"
 max_tokens = 32
 answer_model = "HuggingFaceTB/SmolLM2-360M-Instruct"
 answer_system = "You answer questions from the Wikipedia sources given. Reply with one short sentence that answers the question directly, using only facts stated in the sources. If the sources do not answer the question, reply exactly: unknown"
