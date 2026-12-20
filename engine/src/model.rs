@@ -46,9 +46,7 @@ impl Model {
     fn load_dir(dir: &Path) -> Result<Self> {
         let device = device();
         let dtype = if device.is_cpu() { DType::F32 } else { DType::F16 };
-        let raw: LlamaConfig = serde_json::from_slice(&std::fs::read(dir.join("config.json"))?)
-            .context("config.json: only llama-architecture models are supported for now")?;
-        let cfg = raw.into_config(false);
+        let cfg = llama_config(&std::fs::read(dir.join("config.json"))?)?;
         let vb = unsafe { VarBuilder::from_mmaped_safetensors(&[dir.join("model.safetensors")], dtype, &device)? };
         let llama = Llama::load(vb, &cfg)?;
         let tokenizer = Tokenizer::from_file(dir.join("tokenizer.json")).map_err(|e| anyhow!("tokenizer: {e}"))?;
@@ -147,6 +145,38 @@ fn grammar(c: &Constraint) -> TopLevelGrammar {
         Constraint::Regex(rx) => TopLevelGrammar::from_regex(rx),
         Constraint::Lark(g) => TopLevelGrammar::from_lark(g.clone()),
         Constraint::JsonSchema(v) => TopLevelGrammar::from_json_schema(v.clone()),
+    }
+}
+
+fn llama_config(json: &[u8]) -> Result<LlamaCfg> {
+    let mut value: serde_json::Value = serde_json::from_slice(json)
+        .context("config.json: only llama-architecture models are supported for now")?;
+    if let Some(theta) = value.pointer("/rope_parameters/rope_theta").cloned() {
+        value["rope_theta"] = theta;
+    }
+    let raw: LlamaConfig = serde_json::from_value(value)
+        .context("config.json: only llama-architecture models are supported for now")?;
+    Ok(raw.into_config(false))
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::llama_config;
+
+    #[test]
+    fn rope_theta_from_rope_parameters() {
+        let json = br#"{"hidden_size":960,"intermediate_size":2560,"num_hidden_layers":32,"num_attention_heads":15,
+            "num_key_value_heads":5,"rms_norm_eps":1e-5,"vocab_size":49152,"max_position_embeddings":8192,
+            "rope_parameters":{"rope_theta":100000,"rope_type":"default"}}"#;
+        assert_eq!(llama_config(json).unwrap().rope_theta, 100000.0);
+    }
+
+    #[test]
+    fn rope_theta_top_level_still_works() {
+        let json = br#"{"hidden_size":960,"intermediate_size":2560,"num_hidden_layers":32,"num_attention_heads":15,
+            "num_key_value_heads":5,"rms_norm_eps":1e-5,"vocab_size":49152,"max_position_embeddings":8192,
+            "rope_theta":500000}"#;
+        assert_eq!(llama_config(json).unwrap().rope_theta, 500000.0);
     }
 }
 
